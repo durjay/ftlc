@@ -1019,6 +1019,26 @@ const HeaderInt* find_header_int(StringView name) {
         {"IPV6_UNICAST_HOPS", 16}, {"IPV6_MULTICAST_IF", 17}, {"IPV6_MULTICAST_HOPS", 18}, {"IPV6_MULTICAST_LOOP", 19},
         {"IPV6_ADD_MEMBERSHIP", 20}, {"IPV6_DROP_MEMBERSHIP", 21}, {"IPV6_JOIN_GROUP", 20}, {"IPV6_LEAVE_GROUP", 21},
         {"IPV6_TCLASS", 67}, {"IPV6_RECVPKTINFO", 49}, {"IPV6_PKTINFO", 50}, {"IPV6_RECVTCLASS", 66},
+#if defined(FTL_OS_LINUX) || defined(FTL_OS_MACOS)
+        {"IPTOS_ECN_MASK", 0x03}, {"IPTOS_ECN_ECT1", 0x01}, {"IPTOS_ECN_ECT0", 0x02}, {"IPTOS_ECN_CE", 0x03},
+        {"IPTOS_LOWDELAY", 0x10}, {"IPTOS_THROUGHPUT", 0x08}, {"IPTOS_RELIABILITY", 0x04}, {"IPTOS_MINCOST", 0x02},
+        {"IPTOS_PREC_ROUTINE", 0x00}, {"IPTOS_PREC_PRIORITY", 0x20}, {"IPTOS_PREC_IMMEDIATE", 0x40},
+        {"IPTOS_PREC_FLASH", 0x60}, {"IPTOS_PREC_FLASHOVERRIDE", 0x80}, {"IPTOS_PREC_CRITIC_ECP", 0xa0},
+        {"IPTOS_PREC_INTERNETCONTROL", 0xc0}, {"IPTOS_PREC_NETCONTROL", 0xe0},
+#endif
+#if defined(FTL_OS_LINUX)
+        {"IPTOS_ECN_NOT_ECT", 0x00}, {"IPTOS_LOWCOST", 0x02}, {"IPTOS_TOS_MASK", 0x1e}, {"IPTOS_PREC_MASK", 0xe0},
+        {"IPTOS_CLASS_MASK", 0xe0}, {"IPTOS_CLASS_DEFAULT", 0x00}, {"IPTOS_CLASS_CS0", 0x00},
+        {"IPTOS_CLASS_CS1", 0x20}, {"IPTOS_CLASS_CS2", 0x40}, {"IPTOS_CLASS_CS3", 0x60}, {"IPTOS_CLASS_CS4", 0x80},
+        {"IPTOS_CLASS_CS5", 0xa0}, {"IPTOS_CLASS_CS6", 0xc0}, {"IPTOS_CLASS_CS7", 0xe0}, {"IPTOS_DSCP_MASK", 0xfc},
+        {"IPTOS_DSCP_AF11", 0x28}, {"IPTOS_DSCP_AF12", 0x30}, {"IPTOS_DSCP_AF13", 0x38}, {"IPTOS_DSCP_AF21", 0x48},
+        {"IPTOS_DSCP_AF22", 0x50}, {"IPTOS_DSCP_AF23", 0x58}, {"IPTOS_DSCP_AF31", 0x68}, {"IPTOS_DSCP_AF32", 0x70},
+        {"IPTOS_DSCP_AF33", 0x78}, {"IPTOS_DSCP_AF41", 0x88}, {"IPTOS_DSCP_AF42", 0x90}, {"IPTOS_DSCP_AF43", 0x98},
+        {"IPTOS_DSCP_EF", 0xb8}, {"IPTOS_DSCP_VA", 0xb0}, {"IPTOS_DSCP_LE", 0x04},
+#endif
+#if defined(FTL_OS_MACOS)
+        {"IPTOS_ECN_NOTECT", 0x00}, {"IPTOS_CE", 0x01}, {"IPTOS_ECT", 0x02}, {"IPTOS_DSCP_SHIFT", 2},
+#endif
         {"IP_PKTINFO", 8}, {"IP_RECVTOS", 13}, {"IP_TOS", 1}, {"IP_TTL", 2}, {"IP_MULTICAST_IF", 32}, {"IP_MULTICAST_TTL", 33},
         {"IP_MULTICAST_LOOP", 34}, {"IP_ADD_MEMBERSHIP", 35}, {"IP_DROP_MEMBERSHIP", 36}, {"TCP_NODELAY", 1},
         {"TCP_MAXSEG", 2}, {"TCP_CORK", 3}, {"TCP_KEEPIDLE", 4}, {"TCP_KEEPINTVL", 5}, {"TCP_KEEPCNT", 6},
@@ -1311,6 +1331,12 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
            "htole32(x) ((unsigned int)(x))\nle32toh(x) ((unsigned int)(x))\nhtobe64(x) __builtin_bswap64(x)\n"
            "be64toh(x) __builtin_bswap64(x)\nhtole64(x) ((unsigned long)(x))\nle64toh(x) ((unsigned long)(x))\n");
     if (included("link.h")) fn("ElfW(t) Elf64_##t\n");
+#if defined(FTL_OS_LINUX)
+    if (included("netinet/ip.h") || included("netinet/ip_icmp.h"))
+        fn("IPTOS_ECN(x) ((x) & IPTOS_ECN_MASK)\nIPTOS_DSCP(x) ((x) & IPTOS_DSCP_MASK)\n"
+           "IPTOS_CLASS(x) ((x) & IPTOS_CLASS_MASK)\nIPTOS_PREC(x) IPTOS_CLASS(x)\n"
+           "IPTOS_TOS(x) ((x) & IPTOS_TOS_MASK)\n");
+#endif
     if (included("unistd.h")) {
         intm("_POSIX_TIMERS", 200809);
         text("_POSIX_VERSION 200809L\n_POSIX_THREADS 200809L\n_POSIX_MONOTONIC_CLOCK 0\n_XOPEN_VERSION 700\n");
@@ -1932,6 +1958,7 @@ struct Preprocessor {
         };
         StringView n = c->n;
         if (n.starts_with("LOG_")) return any_included({"syslog.h", "sys/syslog.h"}) ? c : nullptr;
+        if (n.starts_with("IPTOS_")) return any_included({"netinet/ip.h", "netinet/ip_icmp.h"}) ? c : nullptr;
         if (n != "BYTE_ORDER" && n != "LITTLE_ENDIAN" && n != "BIG_ENDIAN" && n != "PDP_ENDIAN") return c;
         if (any_included({"endian.h", "machine/endian.h", "sys/types.h", "sys/param.h", "stdlib.h", "aio.h",
                 "aliases.h", "arpa/inet.h", "arpa/nameser.h", "arpa/nameser_compat.h", "fts.h", "ftw.h", "ifaddrs.h",
