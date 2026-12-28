@@ -554,6 +554,7 @@ Stmt* Parser::asm_blob(
         usize slot = 0;
         String cc{};
         bool abcd = false;
+        bool any = false;
     };
     auto unsupported = [&](const String& why) {
         if (why.contains("'.intel_syntax'")) fatal_unsupported(loc, Unsupported::intel_syntax);
@@ -658,7 +659,7 @@ Stmt* Parser::asm_blob(
                 error(loc, "impossible constraint in 'asm'");
             }
         } else if (gpr && (ty->is_integer() || ty->is_ptr() || ty->kind == TypeKind::Array)) {
-            x.kind = 'r';
+            x.kind = 'r', x.any = mem || c.contains('g');
         } else if (xmm) {
             x.kind = 'x';
         } else if (mem) {
@@ -688,6 +689,26 @@ Stmt* Parser::asm_blob(
     for (Op& x : ops)
         if ((x.abcd || high) && x.kind == 'r' && x.reg < 0 && x.match < 0 && (used_gpr & 0xf) != 0xf)
             x.reg = take({0, 2, 1, 3}, used_gpr);
+    // Operands get neither rsp nor rbp; the base of the slots needs one more register, rbp if nothing else is free.
+    int spare = (used_gpr >> 5 & 1 ? 13 : 14) - std::popcount(used_gpr & 0xffcf);
+    for (const Op& x : ops) spare -= (x.kind == 'r' || x.kind == 'm') && x.reg < 0 && x.match < 0;
+    if (spare < 0) {  // an operand that may be in memory ("g", "rm") stays in its slot
+        for (const Op& x : ops)
+            if (x.match >= 0) ops[x.match].any = false;
+        for (usize p = 0; p + 2 < tmpl.size(); ++p) {  // %a and %h need a register
+            if (tmpl[p] != '%') continue;
+            char mod = tmpl[++p];
+            if (mod != 'a' && mod != 'h') continue;
+            for (usize k = 0; k < ops.size(); ++k) {
+                String n = std::to_string(k), name = "[" + ops[k].o->name + "]";
+                bool digit = p + 1 + n.size() < tmpl.size() && std::isdigit(u8(tmpl[p + 1 + n.size()]));
+                if ((tmpl.compare(p + 1, n.size(), n) == 0 && !digit) || tmpl.compare(p + 1, name.size(), name) == 0)
+                    ops[k].any = false;
+            }
+        }
+        for (usize k = ops.size(); k-- > 0 && spare < 0;)
+            if (ops[k].any && ops[k].kind == 'r' && ops[k].reg < 0) ops[k].kind = 's', ++spare;
+    }
     usize nslots = 0;
     for (Op& x : ops) {
         if (x.kind == 'i') continue;
@@ -723,7 +744,7 @@ Stmt* Parser::asm_blob(
     if (!labels.empty()) ++nslots;
     u32 saved = used_gpr & callee_saved;
     int base = -1;
-    if (nslots || saved) base = take({0, 7, 11, 10, 9, 8, 6, 1, 2, 3, 12, 13, 14, 15}, used_gpr);
+    if (nslots || saved) base = take({0, 7, 11, 10, 9, 8, 6, 1, 2, 3, 12, 13, 14, 15, 5}, used_gpr);
     saved = used_gpr & callee_saved;
     auto at = [&](usize slot, int reg) { return std::to_string(slot * 8) + "(%" + att_register_name(reg, 8) + ")"; };
     auto reg64 = [&](int r) { return "%" + att_register_name(r, 8); };
@@ -763,6 +784,9 @@ Stmt* Parser::asm_blob(
                     + std::to_string(x.reg);
             case 'k': return "%k" + std::to_string(x.reg);
             case 'm': return (mod == 'H' ? "8(" : "(") + reg64(x.reg) + ")";
+            case 's':
+                if (mod == 'a' || mod == 'h') unsupported("too many register operands");
+                return at(x.slot, base);
             case 'i':
                 return (mod == 'c' || mod == 'P' || mod == 'a' || mod == 'n' ? "" : "$")
                     + std::to_string(mod == 'n' ? i64(0 - u64(x.imm)) : x.imm);
@@ -922,7 +946,7 @@ Stmt* Parser::asm_blob(
                 e = var_ref(v, loc);
             }
             seq = comma(seq, assign(slot(x.slot), cast(addr_of(e), long_type)));
-        } else if ((x.kind == 'r' || x.kind == 'k') && x.in) {
+        } else if ((x.kind == 'r' || x.kind == 's' || x.kind == 'k') && x.in) {
             seq = comma(seq, assign(slot(x.slot), cast(decay(e), long_type)));
         } else if (x.kind == 'x' && x.in) {
             seq = comma(seq, assign(slot_as(x.slot, e->ty), e));
@@ -938,7 +962,7 @@ Stmt* Parser::asm_blob(
         Expr* e = x.o->e;
         if (!x.out || x.kind == 'm' || x.kind == 'i') continue;
         if (!e->is_lvalue()) fatal(loc, "an asm output operand must be an lvalue");
-        if (x.kind == 'r' || x.kind == 'k') seq = comma(seq, assign(e, out_value(slot(x.slot), e->ty)));
+        if (x.kind == 'r' || x.kind == 's' || x.kind == 'k') seq = comma(seq, assign(e, out_value(slot(x.slot), e->ty)));
         if (x.kind == 'x') seq = comma(seq, assign(e, slot_as(x.slot, e->ty)));
     }
     Stmt* s = expr_stmt(cast(seq, void_type), loc);
