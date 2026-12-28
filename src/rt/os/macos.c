@@ -789,6 +789,26 @@ long __FTL_NR_gettid(long, long, long, long, long, long) {
   return __darwin_pthread_main_np() ? __darwin_getpid() : (long)__darwin_pthread_mach_thread_np(__darwin_pthread_self());
 }
 static long __ftl_mac_pthread(int tid) { return tid == __darwin_getpid() ? __darwin_pthread_main_thread_np() : __darwin_pthread_from_mach_thread_np((unsigned)tid); }
+static long __ftl_mac_sched_thread(int tid) {
+  return !tid ? __darwin_pthread_self() : tid == -2 ? __darwin_pthread_main_thread_np() : __darwin_pthread_from_mach_thread_np((unsigned)tid);
+}
+long __ftl_sched_get(int tid, int* policy, int* prio) {
+  int p, q[2];
+  long t = __ftl_mac_sched_thread(tid);
+  if (!t) return -3;
+  int e = __darwin_pthread_getschedparam(t, &p, q);
+  if (e) return -__ftl_mac_errno(e);
+  *policy = p == 4 ? 1 : p == 2 ? 2 : 0;
+  *prio = *policy ? q[0] : 0;
+  return 0;
+}
+long __ftl_sched_set(int tid, int policy, int prio) {
+  int q[2] = {policy ? prio : 31, 0};  // 31: the default priority of SCHED_OTHER
+  long t = __ftl_mac_sched_thread(tid);
+  if (!t) return -3;
+  if (__ftl_mac_policy(policy) < 0 || (!policy && prio)) return -22;
+  return -__ftl_mac_errno(__darwin_pthread_setschedparam(t, __ftl_mac_policy(policy), q));
+}
 long __FTL_NR_tgkill(long, long tid, long sig, long, long, long) {
   long t = __ftl_mac_pthread((int)tid);
   return t ? -__ftl_mac_errno(__darwin_pthread_kill(t, __ftl_mac_sig(sig))) : -3;

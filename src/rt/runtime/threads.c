@@ -425,16 +425,69 @@ void __ftl_fork_after(int child) {
 struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, long stack, unsigned long* out, long top);
 #endif
 extern pthread_attr_t __ftl_default_attr;
+#if defined(__linux__) || defined(__APPLE__)
+// tid: 0 is the caller. The results are negative errno values.
+long __ftl_sched_get(int tid, int* policy, int* prio);
+long __ftl_sched_set(int tid, int policy, int prio);
+struct __ftl_sched_start { void* (*fn)(void*); void* arg; unsigned long sigmask; int state; };
+static void* __ftl_sched_start_run(void* p) {
+  struct __ftl_sched_start* s = (struct __ftl_sched_start*)p;
+  while (!__FTL_LOAD4(&s->state)) __ftl_futex_wait(&s->state, 0);
+  struct __ftl_sched_start c = *s;
+  free(s);
+  if (c.state < 0) return 0;
+  __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&c.sigmask, 0, 8);
+  return c.fn(c.arg);
+}
+// The creator sets the policy while the new thread waits with all signals blocked. It does not wait for that thread,
+// which may have a lower priority than others that are ready to run.
+static struct __ftl_thread* __ftl_sched_create(
+    pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), void* arg, long stack, int* err
+) {
+  struct __ftl_sched_start* s = (struct __ftl_sched_start*)malloc(sizeof *s);
+  if (!s) return 0;
+  unsigned long all = ~0UL, mask;
+  __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, (long)&mask, 8);
+  s->fn = f, s->arg = arg, s->sigmask = mask, s->state = 0;
+  struct __ftl_thread* h;
+#if defined(__linux__)
+  if (a->__r[1]) h = __ftl_thread_create_stack(__ftl_sched_start_run, s, stack, t, a->__r[1]);
+  else
+#endif
+  h = __ftl_thread_create(__ftl_sched_start_run, s, stack, t);
+  if (!h) free(s);
+  else {
+    int policy = (int)a->__r[2];
+    long r = __ftl_sched_set(h->tid, policy, policy ? (int)a->__r[4] : 0);
+    __FTL_STORE4(&s->state, r < 0 ? -1 : 1);
+    __ftl_futex_wake(&s->state, 1);
+    if (r < 0) __ftl_thread_join(h), h = 0, *err = (int)-r;
+  }
+  __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&mask, 0, 8);
+  return h;
+}
+#endif
 int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), void* arg) {
   if (a && (unsigned long)a->__stack > (1UL << 62)) return 22;
   long stack = a && a->__stack ? a->__stack : __ftl_default_attr.__stack;
   struct __ftl_thread* h;
+  int err = 11;
+#if defined(__linux__) || defined(__APPLE__)
+  const pthread_attr_t* s = a ? a : &__ftl_default_attr;
+#if defined(__APPLE__)
+  int sched = s->__inherit && s->__r[2];  // new threads start as SCHED_OTHER, and setting that ends their QoS class
+#else
+  int sched = s->__inherit;
+#endif
+  if (sched) h = __ftl_sched_create(t, s, f, arg, stack, &err);
+  else
+#endif
 #if defined(__linux__)
   if (a && a->__r[1]) h = __ftl_thread_create_stack(f, arg, stack, t, a->__r[1]);
   else
 #endif
-    h = __ftl_thread_create(f, arg, stack, t);
-  if (!h) return 11;
+  h = __ftl_thread_create(f, arg, stack, t);
+  if (!h) return err;
   if (a && a->__detach) __ftl_thread_detach(h);
   return 0;
 }
@@ -523,8 +576,24 @@ int pthread_attr_getstack(const pthread_attr_t* a, void** addr, unsigned long* n
   return 0;
 }
 __FTL_ATTR_FIELD(guardsize, unsigned long, __r[0])
-__FTL_ATTR_FIELD(inheritsched, int, __inherit)
-__FTL_ATTR_FIELD(schedpolicy, int, __r[2])
+int pthread_attr_setinheritsched(pthread_attr_t* a, int v) {
+  if ((unsigned)v > 1) return 22;
+  a->__inherit = v;
+  return 0;
+}
+int pthread_attr_getinheritsched(const pthread_attr_t* a, int* v) {
+  *v = a->__inherit;
+  return 0;
+}
+int pthread_attr_setschedpolicy(pthread_attr_t* a, int v) {
+  if ((unsigned)v > 2) return 22;
+  a->__r[2] = v;
+  return 0;
+}
+int pthread_attr_getschedpolicy(const pthread_attr_t* a, int* v) {
+  *v = (int)a->__r[2];
+  return 0;
+}
 int pthread_attr_setscope(pthread_attr_t* a, int v) {
   if (v != 0) return v == 1 ? 95 : 22;
   a->__r[3] = v;
@@ -543,6 +612,31 @@ int pthread_attr_getschedparam(const pthread_attr_t* a, struct sched_param* p) {
   p->sched_priority = (int)a->__r[4];
   return 0;
 }
+#if defined(__linux__) || defined(__APPLE__)
+int __ftl_thread_tid(pthread_t t);
+static int __ftl_sched_tid(pthread_t t) {
+  if (t == pthread_self()) return 0;  // the stored id is the parent's after a fork
+  int tid = __ftl_thread_tid(t);
+#if defined(__APPLE__)
+  if (tid && t == (pthread_t)&__ftl_main_thread) return -2;  // its id is the process id, which a thread port can equal
+#endif
+  return tid ? tid : -1;
+}
+int pthread_getschedparam(pthread_t t, int* policy, struct sched_param* p) {
+  int tid = __ftl_sched_tid(t);
+  return tid == -1 ? 3 : (int)-__ftl_sched_get(tid, policy, &p->sched_priority);
+}
+int pthread_setschedparam(pthread_t t, int policy, const struct sched_param* p) {
+  int tid = __ftl_sched_tid(t);
+  return tid == -1 ? 3 : (int)-__ftl_sched_set(tid, policy, p->sched_priority);
+}
+int pthread_setschedprio(pthread_t t, int prio) {
+  int tid = __ftl_sched_tid(t), policy, old;
+  if (tid == -1) return 3;
+  long r = __ftl_sched_get(tid, &policy, &old);
+  return (int)-(r < 0 ? r : __ftl_sched_set(tid, policy, prio));
+}
+#else
 int pthread_getschedparam(pthread_t t, int* policy, struct sched_param* p) {
   *policy = 0;
   p->sched_priority = 0;
@@ -552,6 +646,7 @@ int pthread_setschedparam(pthread_t t, int policy, const struct sched_param* p) 
   return policy == 0 && p->sched_priority == 0 ? 0 : 1;
 }
 int pthread_setschedprio(pthread_t t, int prio) { return prio == 0 ? 0 : 22; }
+#endif
 int __ftl_hexval(int c);
 int open(const char* path, int flags, ...);
 long read(int fd, void* b, unsigned long n);

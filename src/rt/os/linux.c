@@ -985,6 +985,16 @@ int getpriority(int which, unsigned who) {
   long r = __ftl_sysret(__builtin_syscall(__FTL_NR_getpriority, which, who));
   return r < 0 ? -1 : 20 - (int)r;
 }
+#if defined(__linux__)
+long __ftl_sched_get(int tid, int* policy, int* prio) {
+  long r = __builtin_syscall(__FTL_NR_sched_getscheduler, tid), e = __builtin_syscall(__FTL_NR_sched_getparam, tid, (long)prio);
+  if (r >= 0) *policy = (int)r;
+  return r < 0 ? r : e;
+}
+long __ftl_sched_set(int tid, int policy, int prio) {
+  return __builtin_syscall(__FTL_NR_sched_setscheduler, tid, policy, (long)&prio);
+}
+#endif
 int sched_getaffinity(int pid, unsigned long size, cpu_set_t* set) {
   long n = __ftl_sysret(__builtin_syscall(__FTL_NR_sched_getaffinity, pid, (long)size, (long)set));
   if (n < 0) return -1;

@@ -92,6 +92,7 @@ void* __darwin_pthread_get_stackaddr_np(long); int __darwin_pthread_getname_np(l
 int __darwin_pthread_key_create(unsigned long*, void*); int __darwin_pthread_kill(long, int);
 int __darwin_backtrace(void**, int); char** __darwin_backtrace_symbols(void* const*, int); void __darwin_free(void*);
 unsigned __darwin_pthread_mach_thread_np(long); int __darwin_pthread_main_np(void);
+int __darwin_pthread_getschedparam(long, int*, int*); int __darwin_pthread_setschedparam(long, int, const int*);
 int __darwin_pthread_threadid_np(long, unsigned long*); int __darwin_kqueue(void);
 int __darwin_pthread_set_qos_class_self_np(unsigned, int); int __darwin_sysctl(int*, unsigned, void*, unsigned long*, void*, unsigned long);
 int __darwin_fsctl(const char*, unsigned long, void*, unsigned); int __darwin_gethostuuid(unsigned char*, const void*);
