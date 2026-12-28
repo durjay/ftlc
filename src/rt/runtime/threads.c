@@ -13,7 +13,11 @@ long __ftl_futex_wait_ns(volatile void* a, int v, long ns);
 void __ftl_futex_wake(volatile void* a, int n);
 long __ftl_now_ns(void) {
   long ts[2];
+#if defined(__APPLE__)
+  __ftl_clock_gettime(4, ts);  // the clock of steady_clock: a wait must not end before its deadline
+#else
   __ftl_clock_gettime(1, ts);
+#endif
   return ts[0] * 1000000000 + ts[1];
 }
 void* __ftl_self_tp(void) { return (void*)__builtin_ftl_asm(19); }
