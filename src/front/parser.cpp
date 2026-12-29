@@ -2370,7 +2370,20 @@ Type* Parser::tag_clash_view(Type* t, SrcLoc loc) {
         if (!contains(tag_clashes_, sym, &TagClash::sym)) return t;
         choose_tag(sym);
         Type*& now = tags_[sym];
+#if FTLC_CUDA
+        auto known = now ? tu_prev_tags_.end() : tu_prev_tags_.find(sym);
+        const TuTag* prev = known == tu_prev_tags_.end() || known->second.empty() ? nullptr : &known->second.back();
+        if (prev && (prev->pos == SIZE_MAX || tu_unit_defines_same(sym, prev->pos))) {
+            now = prev->t;
+#else
+        auto prev = now ? tu_prev_tags_.end() : tu_prev_tags_.find(sym);
+        if (prev != tu_prev_tags_.end() && (prev->second.pos == SIZE_MAX || tu_unit_defines_same(sym, prev->second.pos))) {
+            now = prev->second.t;
+#endif
+            tu_tag(sym, now, loc);
+        }
         if (!now) {
+            tu_distinct_tags_.insert(sym);
             now = arena().make<Type>();
             now->kind = TypeKind::Struct;
             now->sd = arena().make<StructDef>();
@@ -2378,7 +2391,10 @@ Type* Parser::tag_clash_view(Type* t, SrcLoc loc) {
             now->sd->is_union = t->sd->is_union;
             tu_tag(sym, now, loc);
         }
-        return now->sd == t->sd ? t : Types::qual(now, t->cv);
+        if (now->sd == t->sd) return t;
+        Type* c = Types::qual(now, t->cv);
+        if (t->vol) c = qualified_type(c, false);
+        return t->atomic ? c_atomic_type(c) : c;
     }
     if (!t->base) return t;
     Type* base = tag_clash_view(t->base, loc);
@@ -2395,9 +2411,13 @@ Type* Parser::tag_clash_view(Type* t, SrcLoc loc) {
 // Gives the members of a structure that this file shares with an earlier one, defined at `from`, the types of this file.
 void Parser::view_tag_clashes(StructDef* sd, usize from, usize end, SrcLoc loc) {
     for (Field& f : sd->fields) {
-        Type* e = f.ty->elem();
-        if (!e->is_struct()) f.ty = tag_clash_view(f.ty, loc);
-        else if (e->sd != sd && e->sd->def_pos > from && e->sd->def_pos < end) view_tag_clashes(e->sd, from, end, loc);
+        Type* e = f.ty;
+        while (e->kind == TypeKind::Array || e->kind == TypeKind::Ptr) e = e->base;
+        if (e->is_struct() && e->sd->def_pos >= from && e->sd->def_pos < end) {
+            if (e->sd->def_pos > sd->def_pos) view_tag_clashes(e->sd, from, end, loc);
+        } else if (!f.ty->elem()->is_struct()) {
+            f.ty = tag_clash_view(f.ty, loc);
+        }
     }
 }
 

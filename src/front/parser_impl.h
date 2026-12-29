@@ -3391,6 +3391,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool tag_clash_between(Type* a, Type* b);
     bool tag_clash_in(u32 sym, u32 unit, u32 other);
     bool tag_clash_member(u32 unit);
+    bool only_pointers(usize k);
     bool points_to_clash(usize i);
     Vec<Pair<Type**, Type*>> tag_clash_types_;
     void restore_clash_types();

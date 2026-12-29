@@ -1872,6 +1872,8 @@ Type* Parser::struct_spec() {
                 st->size = (st->size + st->align - 1) / st->align * st->align;
             }
         }
+        if (auto it = cxx() ? volatile_types_.end() : volatile_types_.find(st); it != volatile_types_.end())
+            it->second->size = st->size, it->second->align = st->align;
         if (!in_runtime() && type_word_after_body()) {
             String what = anon ? String("the class") : "'" + Types::display(st) + "'";
             fatal(toks_[pos_ - 1].loc(), "expected ';' after the definition of {}", what);
@@ -8153,12 +8155,21 @@ bool Parser::same_tags(const TagVersion& v, u32 name) const {
 
 const Parser::TagVersion* Parser::tu_prev_tag(u32 key, u32 name, bool def) {
 #else
+// Whether every declarator from k, after the type, starts with `*`.
+bool Parser::only_pointers(usize k) {
+    while (toks_[k].kind == Tok::KwConst || toks_[k].kind == Tok::KwVolatile) ++k;
+    if (toks_[k].kind != Tok::Star) return false;
+    for (; toks_[k].kind != Tok::Semi && !closes(toks_[k].kind) && toks_[k].kind != Tok::Eof; ++k) {
+        if (opens(toks_[k].kind)) k = closer(k);
+        else if (toks_[k].kind == Tok::Comma && toks_[k + 1].kind != Tok::Star) return false;
+    }
+    return true;
+}
+
 // Whether the tag or typedef at i, with the `*` after it, is a pointer to a structure that has the name of one of the library's.
 bool Parser::points_to_clash(usize i) {
     if (tag_clashes_.empty()) return false;
-    usize k = i + 1;
-    while (toks_[k].kind == Tok::KwConst || toks_[k].kind == Tok::KwVolatile) ++k;
-    bool pointer = toks_[k].kind == Tok::Star;
+    bool pointer = only_pointers(i + 1);
     u32 sym = toks_[i].sym;
     if (const Entry* e = tu_distinct_typedefs_.contains(sym) ? lookup(sym) : nullptr; e && e->kind == EntryKind::Type) {
         auto t = static_cast<Type*>(e->p);
@@ -8177,9 +8188,7 @@ bool Parser::tag_clash_member(u32 unit) {
         const Token &t = toks_[i], &n = toks_[i + 1];
         if (t.kind == Tok::KwEnum && n.kind == Tok::Ident && toks_[i + 2].kind == Tok::LBrace) return false;
         if ((t.kind != Tok::KwStruct && !(t.kind == Tok::Ident && t.sym == S_union)) || n.kind != Tok::Ident) continue;
-        usize k = i + 2;
-        while (toks_[k].kind == Tok::KwConst || toks_[k].kind == Tok::KwVolatile) ++k;
-        found |= toks_[k].kind != Tok::Star && tag_clash_in(n.sym, u32(tu_count_), unit);
+        found |= !only_pointers(i + 2) && tag_clash_in(n.sym, u32(tu_count_), unit);
     }
     return found;
 }
