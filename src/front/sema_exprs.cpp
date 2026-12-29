@@ -2686,7 +2686,24 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
     if (l->ty->is_struct()) {
         if (is_function_wrapper(l->ty)) {
             check_wrapper_target(l->ty, r, l->loc);
-            return assign_function(l, r, l->loc);
+            // C++17 evaluates `r` before `l`, but copies it after.
+            Expr* first = nullptr;
+            if (r->kind == ExprKind::InitList && r->args().size() == 1) r = r->args()[0];
+            if (cxx() && !in_runtime() && r->kind != ExprKind::InitList && (has_effects(l) || (has_effects(r) && l->kind != ExprKind::Var))) {
+                if (r->kind == ExprKind::Deref && r->ty->kind == TypeKind::Func) r = addr_of(r);
+                bool rv = is_rvalue(r);
+                if (r->ty->is_class() || (r->ty->is_scalar() && designates_lvalue(r))) {
+                    r = materialize(r);
+                    if (r->kind == ExprKind::Comma && r->b->kind == ExprKind::Var && r->b->var->is_temp) first = r->a, r = r->b;
+                    else first = pin_address(r, r->loc);
+                    r->xvalue = rv;
+                } else if (r->ty->is_scalar() && r->kind != ExprKind::Int && r->kind != ExprKind::FuncRef) {
+                    Var* t = new_temp(r->ty, r->loc);
+                    first = assign(var_ref(t, r->loc), r);
+                    r = var_ref(t, r->loc);
+                }
+            }
+            return comma(first, assign_function(l, r, l->loc));
         }
         if (cxx()) {
             Vec<Func*> cands;
