@@ -9,6 +9,7 @@
 
 #endif
 #include "version.h"
+#include "front/packet_headers.h"
 #include "front/intarith.h"
 #include "front/lexer_raw.cpp"
 #include "front/ast.h"
@@ -1791,6 +1792,7 @@ bool pp_header_gated_name(StringView n) {
         };
         header_gated_macros([](const char*) { return true; }, [&](const char* t) { lines(t, " "); },
                             [&](StringView t) { lines(t, "("); }, [&](const char* m, i64) { s.insert(m); }, true);
+        for (const PacketLines& m : packet_macros) lines(m.lines, " (\n");
         for (const char* m : {"and", "and_eq", "bitand", "bitor", "compl", "not", "not_eq", "or", "or_eq", "xor",
                               "xor_eq", "h_addr", "IN6ADDR_ANY_INIT", "IN6ADDR_LOOPBACK_INIT", "noreturn", "_Atomic",
                               "__bool_true_false_are_defined"})
@@ -3593,6 +3595,7 @@ struct Preprocessor {
     }
     void directive() {
         expansion_line = in[i].line;
+        const bool packet_line = in[i].suffix == SufPacket;
         ++i;
         if (at_line_end()) return;
         if (in[i].kind == Tok::EmbedLit) {
@@ -3710,7 +3713,8 @@ struct Preprocessor {
                             exc_coro_body |= t.sym == w;
                     if (lex_options.cxx && exc_library_word(t.sym)) exc_coro_body = exc_lib_body = true;
                 }
-            if (strict_directives) [[unlikely]]
+            if (packet_line) user_macros.erase(name);
+            else if (strict_directives) [[unlikely]]
                 redefinition_check(name_loc, name, m);
 #if FTLC_CUDA
             m.of_cuda = in_cuda_header();

@@ -4,6 +4,7 @@
 #pragma once
 #include "front/predef.cpp"
 #include "front/ident_ranges.h"
+#include "front/packet_headers.h"
 #include "support/scan.h"
 
 namespace Ftl {
@@ -1233,6 +1234,8 @@ struct RawLexer {
             define_line(at, "pthread_cleanup_pop(x) __ftl_cleanup_pop(&__ftl_cu,x); }");
             return;
         }
+        packet_lines(at, h, packet_types);
+        packet_lines(at, h, packet_macros);
         StringView math = "M_E M_LOG2E M_LOG10E M_LN2 M_LN10 M_PI M_PI_2 M_PI_4 M_1_PI M_2_PI M_2_SQRTPI M_SQRT2 M_SQRT1_2"
                           " isnan isinf isfinite isnormal signbit fpclassify isgreater isgreaterequal isless"
                           " islessequal islessgreater isunordered";
@@ -1264,19 +1267,41 @@ struct RawLexer {
             }
     }
 
-    void define_line(const Token& at, StringView text) {
+    void packet_lines(const Token& at, StringView h, const PacketLines* m) {
+        for (usize k = 0; !m[k].headers.empty(); ++k) {
+            const char* found = packet_header(m[k].headers, h);
+            if (!found) continue;
+            String guard = packet_guard(m[k]);
+            insert_line(at, "ifndef " + guard, true);
+            if (*found == '*') insert_line(at, packet_default_source, true);
+            define_line(at, guard);
+            if (m != packet_macros) {
+                if (out.preprocessed) insert_line(at, packet_begin, false);
+                insert_line(at, m[k].lines, false);
+                if (out.preprocessed) insert_line(at, packet_end, false);
+            } else {
+                for (StringView rest = m[k].lines; !rest.empty(); rest = rest.substr(rest.find('\n') + 1))
+                    insert_line(at, "define " + String(rest.substr(0, rest.find('\n'))), true, SufPacket);
+            }
+            if (*found == '*') insert_line(at, "endif", true);
+            insert_line(at, "endif", true);
+        }
+    }
+    void define_line(const Token& at, StringView text) { insert_line(at, "define " + String(text), true); }
+    void insert_line(const Token& at, StringView text, bool directive, u8 packet = 0) {
         Token x = at;
-        x.kind = Tok::Hash;
         x.line_start = true;
-        toks.push_back(x);
-        x.line_start = false;
-        x.kind = Tok::Ident;
-        x.sym = intern_name("define");
-        x.col = at.col + 1;
-        toks.push_back(x);
-        for (usize k = 0; k < text.size();) {
+        if (directive) {
+            x.kind = Tok::Hash;
+            x.suffix = packet;
+            toks.push_back(x);
+            x.suffix = 0;
+            x.line_start = false;
+        }
+        for (usize k = 0; k < text.size(); x.line_start = false) {
             char ch = text[k];
-            x.col = at.col + 8 + u32(k);
+            x.col = at.col + 1 + u32(k);
+            x.space = k && text[k - 1] == ' ';
             if (ch == ' ') {
                 ++k;
                 continue;
@@ -1287,7 +1312,10 @@ struct RawLexer {
                 if (is_digit(ch)) {
                     x.kind = Tok::IntLit;
                     x.ival = 0;
-                    for (usize q = k; q < e; ++q) x.ival = x.ival * 10 + (text[q] - '0');
+                    for (usize q = k; q < e; ++q)
+                        if (text[q] == 'U') x.suffix |= SufUnsigned;
+                        else if (text[q] == 'L') x.suffix |= SufLong;
+                        else x.ival = x.ival * 10 + (text[q] - '0');
                 } else {
                     u32 sym = intern_name(text.substr(k, e - k));
                     x.kind = !chunk && sym < first_ident_id ? static_cast<Tok>(kw_base + sym) : Tok::Ident;
@@ -1295,19 +1323,16 @@ struct RawLexer {
                 }
                 toks.push_back(x);
                 x.ival = 0;
+                x.suffix = 0;
                 k = e;
                 continue;
             }
-            char then = k + 1 < text.size() ? text[k + 1] : ' ';
-            if (Tok op = ch == '&' && then == '&' ? Tok::AmpAmp
-                    : ch == '|' && then == '|'    ? Tok::PipePipe
-                    : ch == '&' && then == '='    ? Tok::AmpEq
-                    : ch == '|' && then == '='    ? Tok::PipeEq
-                    : ch == '^' && then == '='    ? Tok::CaretEq
-                    : ch == '!' && then == '='    ? Tok::Ne
-                                                  : Tok::Eof;
-                op != Tok::Eof) {
-                x.kind = op;
+            static constexpr Pair<StringView, Tok> two[] = {{"->", Tok::Arrow}, {"<<", Tok::Shl}, {">=", Tok::Ge},
+                {"<=", Tok::Le}, {"==", Tok::EqEq}, {"||", Tok::PipePipe}, {"&&", Tok::AmpAmp}, {"!=", Tok::Ne},
+                {">>", Tok::Shr}, {"&=", Tok::AmpEq}, {"|=", Tok::PipeEq},
+                {"^=", Tok::CaretEq}};
+            if (auto t = std::ranges::find(two, text.substr(k, 2), &Pair<StringView, Tok>::first); t != std::end(two)) {
+                x.kind = t->second;
                 toks.push_back(x);
                 k += 2;
                 continue;
@@ -1319,10 +1344,16 @@ struct RawLexer {
                 : ch == ','      ? Tok::Comma
                 : ch == ';'      ? Tok::Semi
                 : ch == '='      ? Tok::Assign
-                : ch == '|'      ? Tok::Pipe
                 : ch == '^'      ? Tok::Caret
-                : ch == '~'      ? Tok::Tilde
+                : ch == '|'      ? Tok::Pipe
+                : ch == '.'      ? Tok::Dot
+                : ch == ':'      ? Tok::Colon
+                : ch == '['      ? Tok::LBrack
+                : ch == ']'      ? Tok::RBrack
+                : ch == '+'      ? Tok::Plus
+                : ch == '-'      ? Tok::Minus
                 : ch == '!'      ? Tok::Bang
+                : ch == '~'      ? Tok::Tilde
                                  : Tok::Amp;
             toks.push_back(x);
             ++k;

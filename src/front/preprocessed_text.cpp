@@ -3,6 +3,7 @@
 
 #pragma once
 #include "front/lexer.h"
+#include "front/packet_headers.h"
 
 namespace Ftl {
 
@@ -58,13 +59,35 @@ struct PreprocessedText {
         return false;
     }
 
+    // The text has the structures that the program saw, so the #include lines must not insert them again. All macros are
+    // expanded, so a macro name that is still there is the program's own.
+    void keep_packet_headers(const LexResult& lx, usize base) {
+        auto included = [&](const PacketLines& m) {
+            return any_of(lx.includes, [&](const String& h) { return packet_header(m.headers, h) != nullptr; });
+        };
+        for (const PacketLines& m : packet_types)
+            if (included(m)) out += "#define " + packet_guard(m) + "\n";
+        UnorderedSet<u32> seen;
+        for (const PacketLines& m : packet_macros) {
+            if (!included(m)) continue;
+            if (seen.empty())
+                for (usize k = base; k < lx.tokens.size(); ++k)
+                    if (lx.tokens[k].kind == Tok::Ident) seen.insert(lx.tokens[k].sym);
+            for (StringView rest = m.lines; !rest.empty(); rest = rest.substr(rest.find('\n') + 1))
+                if (StringView name = rest.substr(0, rest.find_first_of(" (")); seen.contains(interner().intern(name)))
+                    packet_undef += "#undef " + String(name) + "\n";
+        }
+    }
+    String packet_undef;
+
     void newline(bool& line_start) {
         out += '\n';
         line_start = true;
     }
 
     void write(LexResult& lx, usize base) {
-        static const u32 sym_pragma = interner().intern("_Pragma");
+        static const u32 sym_pragma = interner().intern("_Pragma"), sym_begin = interner().intern(packet_begin),
+                         sym_end = interner().intern(packet_end);
         String cur_file;
         u32 cur_line = 0;
         bool line_start = true, resync = true;
@@ -74,6 +97,7 @@ struct PreprocessedText {
         const Token* prev = nullptr;
         String prev_text;
         if (markers) out += "# 1 \"" + escaped(input) + "\"\n";
+        keep_packet_headers(lx, base);
         bool any = false;
         for (usize k = 0; k < lx.includes.size(); ++k) {
             const String& h = lx.includes[k];
@@ -83,6 +107,7 @@ struct PreprocessedText {
             out += "#include <" + h + ">\n";
             any = true;
         }
+        out += packet_undef;
         if (!any && markers) cur_file = input, cur_line = 1, resync = false;
         const Vec<Token>& ts = lx.tokens;
         for (usize k = base; k < ts.size(); ++k) {
@@ -99,6 +124,13 @@ struct PreprocessedText {
                 out += "#pragma " + d;
                 newline(line_start);
                 k += 3;
+                resync = true, prev = nullptr;
+                continue;
+            }
+            if (t.kind == Tok::Ident && (t.sym == sym_begin || t.sym == sym_end)) {
+                // Another compiler takes the structures from its own header.
+                if (!line_start) newline(line_start);
+                out += t.sym == sym_begin ? "#ifdef __FTLC__\n" : "#endif\n";
                 resync = true, prev = nullptr;
                 continue;
             }

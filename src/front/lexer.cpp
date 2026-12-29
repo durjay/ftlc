@@ -509,6 +509,7 @@ static bool lex_chunked(
         c.cx.next = i;
         c.toks.reserve(
             min<usize>(usize(stops[i] - starts[i]) / 3 + 16, (usize{1} << 20) / sizeof(Token)));
+        c.lr.preprocessed = out.preprocessed;
         RawLexer rl(starts[i], e, c.lr, c.toks);
         rl.line_begin = lines[i];
         rl.quit_at_splice = quit_at_splice;

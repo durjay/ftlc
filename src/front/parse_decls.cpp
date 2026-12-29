@@ -8267,6 +8267,9 @@ void Parser::odr_differs(usize prev, usize k, u32 name, SrcLoc loc) {
     }
 #else
     if (!warn_on(Warn::Odr) || diag_quiet()) return;
+    // The netinet/ and linux/ versions of a packet header differ.
+    StringView n = interner().name(name);
+    if (packet_type(n) && !diag_source_at(toks_[prev - 1].loc(), n) && !diag_source_at(toks_[pos_ - 1].loc(), n)) return;
     SrcLoc there = toks_[prev + k].loc();
     diag_note_at(there, "the definition in {} differs here", diag_where(there));
     diag_label("the definitions differ here");

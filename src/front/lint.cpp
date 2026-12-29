@@ -2245,6 +2245,7 @@ void Parser::lint_unused_fields() {
         Warn w = warns_as(c);
         if ((!touched.contains(c.sd) && !c.priv) || c.read || w == Warn::Count) continue;
         StringView n = interner().name(t[c.at].sym);
+        if (!diag_source_at(t[c.at].loc(), n)) continue;  // from a library header
         String cls(interner().name(c.sd->name));
         if (!diag_quiet()) {
             diag_span(t[c.at].loc(), u32(n.size()));
