@@ -2696,8 +2696,12 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
 }
 
 Expr* Parser::compound_rhs_first(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
-    if (!fn_ || !has_effects(r)) return nullptr;
+    bool fixed = r->kind == ExprKind::Int || r->kind == ExprKind::Float || (r->kind == ExprKind::Var && r->var->is_temp);
+    if (!fn_ || !(has_effects(r) || (cxx() && !fixed && !in_runtime() && has_effects(l)))) return nullptr;
     Expr* v = rvalue(r);
+    if (cxx() && v->ty->is_class() && l->ty->is_scalar())
+        if (Func* f = arith_conversion(v, op >= ExprKind::Rem && op <= ExprKind::BitXor)) v = conversion_call(f, v, loc);
+    if (Type* t = operand_type(v); t != Types::unqual(v->ty)) v = cast(v, t);  // a bit-field
     if (!value_temp(v->ty) && !v->ty->is_vector()) return nullptr;
     Var* t = new_temp(v->ty, loc);
     return comma(assign(var_ref(t, loc), v), compound_assign(op, l, var_ref(t, loc), loc));
@@ -2729,7 +2733,7 @@ Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (Expr* s = compound_rhs_first(op, l, r, loc)) return s;
     if (cxx() && l->kind == ExprKind::Assign && l->ty->is_scalar() && is_simple_lvalue(l->a))
         return comma(l, compound_assign(op, l->a, r, loc));
-    if (cxx() && l->kind == ExprKind::Comma && !l->lv_comma && l->b->kind == ExprKind::Assign && l->ty->is_scalar())
+    if (cxx() && l->kind == ExprKind::Comma && !l->lv_comma && comma_last(l)->kind == ExprKind::Assign && l->ty->is_scalar())
         return comma(l->a, compound_assign(op, l->b, r, loc));
     if (cxx() && l->kind == ExprKind::Assign && l->ty->is_scalar() && l->a->kind == ExprKind::Member
         && l->a->bit_width) {
