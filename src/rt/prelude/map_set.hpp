@@ -25,6 +25,7 @@ struct __ftl_node_guard {
     if (p) __ftl_node_free(p, sz);
   }
 };
+template <class K> inline constexpr bool __ftl_copied_key = is_const_v<K> && is_copy_constructible_v<K>;
 template <bool mv, class K> inline void __ftl_node_key(void* nd, long sz, void* dst, const K& k) {
   static_assert(mv || is_copy_constructible_v<K>, "this inserts a copy of the key, and the key type cannot be copied");
   if constexpr (mv && !is_move_constructible_v<K>) {
@@ -158,7 +159,7 @@ struct __ftl_tree : __ftl_value_maker<__ftl_tree<K, V, C, B>, __ftl_tnode<K, V>,
   template <bool mv = false> Node* attach(const K& k, Node* nd, Node* p, bool left, Node* lo, Node* hi) {
     if (!nd) {
       nd = (Node*)__ftl_node_make<Node>();
-      __ftl_node_key<mv>(nd, __ftl_node_bytes<Node>, (void*)&nd->kv.first, k);
+      __ftl_node_key<mv && !__ftl_copied_key<K>>(nd, __ftl_node_bytes<Node>, (void*)&nd->kv.first, k);
     }
     nd->l = nd->r = nullptr;
     nd->h = 1;
@@ -480,7 +481,7 @@ struct __ftl_btree : __ftl_value_maker<__ftl_btree<K, V, C>, __ftl_bnode<K, V>, 
   template <bool mv> Node* add(const K& k, Node* nd, Page* g, int i) {
     if (!nd) {
       nd = (Node*)__ftl_node_make<Node>();
-      __ftl_node_key<mv>(nd, __ftl_node_bytes<Node>, (void*)&nd->kv.first, k);
+      __ftl_node_key<mv && !__ftl_copied_key<K>>(nd, __ftl_node_bytes<Node>, (void*)&nd->kv.first, k);
     }
     unsigned long b = 0;
     memcpy(&b, &nd->kv.first, sizeof(K));
@@ -758,6 +759,13 @@ struct __ftl_assoc {
   }
   I mk(Node* p, unsigned long h) const { I it; it.p = p; it.t = (const Core*)((unsigned long)&t | h); return it; }
   CI mkc(Node* p, unsigned long h) const { CI it; it.p = p; it.t = (const Core*)((unsigned long)&t | h); return it; }
+  // An allocator can construct a key that has no move constructor.
+  static constexpr bool __can_move_key() {
+    if constexpr (is_move_constructible_v<K>) return true;
+    else return requires(Core& c) { c.__na(); };
+  }
+  // The key of `pair<const K, V>` is copied if it can only be copied.
+  static constexpr bool __moves_pair_key() { return __can_move_key() || !is_copy_constructible_v<K>; }
   static const K& key_of(const K& k) { return k; }
   template <class A, class B> static const K& key_of(const pair<A, B>& kv) { return kv.first; }
   template <class X> pair<I, bool> __put_copy(const X& v, Node* h = nullptr, bool hinted = false) {
@@ -778,7 +786,10 @@ struct __ftl_assoc {
   template <class... X> pair<I, bool> __put_conv(Node* h, bool hinted, X&&... a) {
     if constexpr (sizeof...(X) == 1 && (is_same_v<X, pair<const K, V>> && ...))
       return __put_move<false>(a..., h, hinted);
-    else {
+    else if constexpr (__ord && !is_move_constructible_v<K>) {
+      insert_return_type r = hinted ? __emplace_node_hint(h, static_cast<X&&>(a)...) : __emplace_node(static_cast<X&&>(a)...);
+      return pair<I, bool>(r.position, r.inserted);
+    } else {
       using T = conditional_t<__set, K, __ftl_kv_of<K, V, X&&...>>;
       T x(static_cast<X&&>(a)...);
       return __put_move<!is_same_v<T, pair<const K, V>>>(x, h, hinted);
@@ -787,7 +798,9 @@ struct __ftl_assoc {
   template <class X> pair<I, bool> __put_lv(X& v, Node* h = nullptr, bool hinted = false) {
     return __put_copy(*(const conditional_t<__set, K, pair<K, V>>*)(const void*)&v, h, hinted);
   }
-  template <bool mvk = true, class X> pair<I, bool> __put_move(X& v, Node* h = nullptr, bool hinted = false) {
+  template <bool mv = true, class X> pair<I, bool> __put_move(X& v, Node* h = nullptr, bool hinted = false) {
+    static constexpr bool mvk = mv && (__set || __moves_pair_key());
+    static_assert(!mvk || __can_move_key(), "this moves the key into the container, and the key type cannot be moved");
     long before = t.n;
     const K& k = key_of(v);
     Node* nd;
@@ -1366,8 +1379,10 @@ template <class K, class V, class Cmp = less<K>, class A = allocator<pair<const 
  \
   template <class A, class C> pair<iterator, bool> emplace(A&& a, C&& b) {                                             \
     if constexpr (is_same_v<remove_cvref_t<A>, K>) {                                                                   \
+      static constexpr bool mv = is_same_v<A, K> && X::__moves_pair_key();                                             \
+      static_assert(!mv || X::__can_move_key(), "this moves the key into the container, and the key type cannot be moved"); \
       long before = this->t.n;                                                                                         \
-      Node* nd = this->t.template insert<is_same_v<A, K>>(a); \
+      Node* nd = this->t.template insert<mv>(a);                                                                       \
       if (this->t.n == before) return pair<iterator, bool>(this->mk(nd), false);                                       \
       this->t.__make_kv(nd, static_cast<C&&>(b)); \
       return pair<iterator, bool>(this->mk(nd), true);                                                                 \
@@ -1390,6 +1405,7 @@ template <class K, class V, class Cmp = less<K>, class A = allocator<pair<const 
     return nd->kv.second;                                                                                              \
   }                                                                                                                    \
   V& operator[](K&& k) {                                                                                               \
+    static_assert(X::__can_move_key(), "this moves the key into the container, and the key type cannot be moved"); \
     long before = this->t.n;                                                                                           \
     Node* nd = this->t.template insert<true>(k);                                                                       \
     if (this->t.n != before) this->t.make_value(nd);                                                                   \
@@ -1409,6 +1425,7 @@ template <class K, class V, class Cmp = less<K>, class A = allocator<pair<const 
     return pair<iterator, bool>(this->mk(nd), added);                                                                  \
   }                                                                                                                    \
   template <class... A> pair<iterator, bool> try_emplace(K&& a, A&&... b) { \
+    static_assert(X::__can_move_key(), "this moves the key into the container, and the key type cannot be moved"); \
     long before = this->t.n;                                                                                           \
     Node* nd = this->t.template insert<true>(a);                                                                       \
     bool added = this->t.n != before;                                                                                  \
@@ -1436,8 +1453,10 @@ template <class K, class V, class Cmp = less<K>, class A = allocator<pair<const 
     return pair<iterator, bool>(this->mk(nd), added);                                                                  \
   }                                                                                                                    \
   template <class Q, class C> requires(is_same_v<Q, K>) pair<iterator, bool> insert_or_assign(Q&& k, C&& b) {          \
+    static constexpr bool mv = X::__moves_pair_key();                                                                  \
+    static_assert(!mv || X::__can_move_key(), "this moves the key into the container, and the key type cannot be moved"); \
     long before = this->t.n;                                                                                           \
-    Node* nd = this->t.template insert<true>(k);                                                                       \
+    Node* nd = this->t.template insert<mv>(k);                                                                         \
     bool added = this->t.n != before;                                                                                  \
     if (added) this->t.make_value(nd, static_cast<C&&>(b));                                                            \
     else nd->kv.second = static_cast<C&&>(b);                                                                          \
