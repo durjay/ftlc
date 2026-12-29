@@ -574,8 +574,21 @@ Expr* Parser::omitted_middle_arm(Expr*& c) {
     if (!fn_ || (c->ty->is_integer() && constant_int(c, &cval))) {
         return c;
     }
-    if (cxx() && c->is_lvalue() && !c->bit_width && c->ty->kind != TypeKind::Array && c->ty->kind != TypeKind::Func) {
-        bool xv = c->xvalue;
+    bool cls = cxx() && c->ty->is_class() && !value_temp(c->ty);
+    if (cls && !c->is_lvalue()) {
+        c = materialize(c);
+        const Expr* obj = comma_last(c);
+        if (obj->kind == ExprKind::Var && (obj->var->prvalue || obj->var->is_temp)) {
+            if (c->ty->is_struct() && c->ty->sd && c->ty->sd->member_templates.empty() && special_deleted(c->ty, true, true)) {
+                if (sfinae_fails()) return c;
+                diag_kind(DiagKind::DeletedFunction, {{DiagEntity::Type, c->ty}});
+                fatal(c->loc, "call to deleted copy constructor of '{}'", Types::display(c->ty));
+            }
+            return as_xvalue(var_ref(obj->var, c->loc));  // the result takes over the value of the temporary
+        }
+    }
+    if (cxx() && (c->is_lvalue() || cls) && !c->bit_width && c->ty->kind != TypeKind::Array && c->ty->kind != TypeKind::Func) {
+        bool xv = c->xvalue || comma_last(c)->xvalue;
         Var* t = new_temp(ptr(c->ty), c->loc);
         Expr* set = assign(var_ref(t, c->loc), addr_of(c));
         c = comma(set, deref(var_ref(t, c->loc), c->loc));
