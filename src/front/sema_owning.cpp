@@ -98,13 +98,22 @@ Expr* Parser::owning_observer(Expr* obj, StringView name, Vec<Expr*>& args, SrcL
     if (name == "back" || name == "at") {
         Expr* pre = nullptr;
         if (!str) obj = once_lvalue(obj, &pre);
+        Expr* at = name == "at" ? cast(arg_at(args, 0), long_type) : nullptr;
+        bool effects = at && fn_ && !in_runtime() && has_effects(at);
+        if (effects && obj->is_lvalue() && index_moves(obj, at)) pre = comma(pre, pin_address(obj, loc));
         Expr* n = owning_size(obj);
         Expr* i;
         if (name == "at") {
             ++not_noexcept_;
             int kind = str ? 1 : obj->ty->base->kind == TypeKind::Bool ? 2 : 0;
-            i = lib_call("__ftl_check_index", {cast(arg_at(args, 0), long_type), cast(n, long_type),
-                         int_lit(kind, int_type)}, loc);
+            Expr* first = nullptr;
+            if (effects) {  // it can change the size
+                Var* t = new_temp(long_type, loc);
+                first = comma(exchange(pre, nullptr), assign(var_ref(t, loc), at));
+                at = var_ref(t, loc);
+            }
+            i = comma(first, lib_call("__ftl_check_index", {at, cast(n, long_type),
+                         int_lit(kind, int_type)}, loc));
         } else i = binary(ExprKind::Sub, n, int_lit(1, int_type), loc);
         return comma(pre, index(obj, i, loc));
     }

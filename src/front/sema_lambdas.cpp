@@ -329,7 +329,9 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
                     if (const Entry* e = lookup(peek().sym); e && e->kind == EntryKind::Var && !static_cast<Var*>(e->p)->bf())
                         ie = use_var(static_cast<Var*>(e->p), peek().loc()), next();
                 }
-                init_caps.push_back({id.sym, ie ? ie : assignment()});
+                if (!ie) ie = assignment();
+                if (by_ref && !is_rvalue(ie)) ie = lvalue_node(ie);
+                init_caps.push_back({id.sym, ie});
                 if (Expr* x = init_caps.back().second; by_ref && !x->is_lvalue() && x->kind != ExprKind::Str
                     && x->kind != ExprKind::FuncRef && !x->ty->is_class()
                     && x->ty->kind != TypeKind::Ref && !in_runtime() && !in_template_code())

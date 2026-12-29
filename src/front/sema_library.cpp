@@ -747,7 +747,7 @@ bool Parser::std_modifier(StringView name) {
 Expr* Parser::string_method(Expr* obj, StringView name, Vec<Expr*>& args, SrcLoc loc) {
     check_const_modifier(obj, name, loc);
     Expr* pre;
-    bool moves = fn_ && !in_runtime() && obj->is_lvalue()
+    bool moves = fn_ && !in_runtime() && obj->is_lvalue() && name != "at"
         && any_of(args, [obj](Expr* a) { return has_effects(a) && index_moves(obj, a); });
     Expr* first = moves ? pin_address(obj, loc) : nullptr;
     Expr* s = bind_owning(obj, &pre);
@@ -1447,7 +1447,7 @@ static bool writes_in(const Expr* e, int d = 0) {
 
 Expr* Parser::vector_method(Expr* v, StringView name, Vec<Expr*>& args, SrcLoc loc) {
     auto moves = [&] { return !in_runtime() && any_of(args, [v](Expr* a) { return has_effects(a) && index_moves(v, a); }); };
-    if (cxx() && fn_ && !unevaluated() && v->is_lvalue() && ((writes_in(v) && name != "emplace_back") || moves())) {
+    if (cxx() && fn_ && !unevaluated() && v->is_lvalue() && ((writes_in(v) && name != "emplace_back") || (name != "at" && moves()))) {
         Var* p = new_temp(obj_const(v) ? pointee_const_ptr(v->ty) : ptr(v->ty), loc);
         Expr* pre = assign(var_ref(p, loc), addr_of(v));
         return comma(pre, vector_method(un(ExprKind::Deref, v->ty, var_ref(p, loc)), name, args, loc));
