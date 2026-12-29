@@ -875,6 +875,7 @@ Expr* Parser::closure_to_fn_ptr(Type* cls, Type* fty, SrcLoc loc) {
             Type* pt = v->ty->kind == TypeKind::Ref ? v->ty : t->params[i]->ty;
             v = v->ty->kind == TypeKind::Ref ? deref(v, loc) : v;
             if (cxx() && (pt->kind == TypeKind::Ref ? pt->copy_in || pt->rref : pt->is_class())) v = as_xvalue(v);
+            if (cxx() && pt->copy_in && v->kind == ExprKind::Deref) t->params[i]->prvalue = true;  // passed on, not copied
             args.push_back(v);
         }
         usize tm = temps_.size();

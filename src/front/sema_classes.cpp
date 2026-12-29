@@ -6633,8 +6633,13 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
     bool xv = src->xvalue || comma_last(src)->xvalue, mv = xv && !obj_const(src);
     bool ms = !xv && cls->is_struct() && is_move_source(src), xpart = ms && !is_rvalue(src);
     bool dmv = mv || (xpart && !obj_const(src));
+    // A class without a move is copied from an rvalue. Its parts would still look like parts of an rvalue.
+    auto copies_rvalue = [&] {
+        return dmv && no_implicit_move(cls->sd)
+            && !has_kind(special_kinds(cls->sd, false), construct ? SpecialMember::MoveCtor : SpecialMember::MoveAssign);
+    };
     auto by_parts = [&] {
-        return !deleted_copy_member(cls->sd, construct, dmv) && !trivial_copy(cls) && !cls->sd->is_union
+        return !copies_rvalue() && !deleted_copy_member(cls->sd, construct, dmv) && !trivial_copy(cls) && !cls->sd->is_union
             && none_of(cls->sd->fields, [](const Field& f) { return f.variant; })
             && !parts_hidden(cls->sd, construct, false) && !parts_hidden(cls->sd, construct, dmv);
     };

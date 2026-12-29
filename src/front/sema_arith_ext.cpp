@@ -1310,6 +1310,7 @@ Expr* Parser::rvalue(Expr* e) {
 }
 
 bool Parser::lvalue_operand(const Expr* e) {
+    if (e->kind == ExprKind::Deref && e->a->kind == ExprKind::Var && e->a->var->prvalue) return false;  // closure_to_fn_ptr()
     if (e->kind != ExprKind::Comma) return e->is_lvalue();
     while (e->kind == ExprKind::Comma && e->b) e = e->b;
     return e->is_lvalue() && !(e->kind == ExprKind::Var && e->var && e->var->prvalue);
