@@ -546,10 +546,12 @@ Expr* Parser::addr_of(Expr* e) {
     if (cxx() && e->kind == ExprKind::Assign && (e->a->ty->is_scalar() || e->a->ty->is_class())
         && e->a->is_lvalue()
         && !(e->a->kind == ExprKind::Member && e->a->bit_width)) {
+        Expr* v = e->b;
+        Expr* pre = assigned_value_first(e->a, v, e->loc);
         Var* t = new_temp(ptr(e->a->ty), e->loc);
         Expr* at = bin(ExprKind::Assign, ptr(e->a->ty), var_ref(t, e->loc), addr_of(e->a));
-        Expr* st = bin(ExprKind::Assign, e->a->ty, un(ExprKind::Deref, e->a->ty, var_ref(t, e->loc)), e->b);
-        return comma(comma(at, st), var_ref(t, e->loc));
+        Expr* st = bin(ExprKind::Assign, e->a->ty, un(ExprKind::Deref, e->a->ty, var_ref(t, e->loc)), v);
+        return comma(comma(comma(pre, at), st), var_ref(t, e->loc));
     }
     if (!cxx() && e->kind == ExprKind::Cast && e->moved) return e->a;
     if (Var* v = e->is_lvalue() ? nullptr : folded_object(e)) return addr_of(use_var(v, e->loc));
@@ -2666,10 +2668,25 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
     if (l->kind == ExprKind::Comma) return comma(l->a, assign(l->b, r, user));
     if ((l->ty->atomic || r->ty->atomic) && l->ty->is_struct() && !cxx()) [[unlikely]]
         if (Expr* x = atomic_struct_copy(l, r)) return x;
-    if (cxx() && l->kind == ExprKind::Assign && (l->ty->is_scalar() || l->ty->is_class()) && is_simple_lvalue(l->a)) {
+    if (cxx() && l->kind == ExprKind::Assign && (l->ty->is_scalar() || l->ty->is_class())
+        && (l->a->bit_width ? is_simple_lvalue(l->a) : l->a->is_lvalue())) {
         bool scalar = l->ty->is_scalar() || is_i128(l->ty) || is_sf(l->ty) || is_cplx(l->ty);
-        if (!scalar || r->kind == ExprKind::Int || r->kind == ExprKind::Float || r->kind == ExprKind::InitList)
-            return comma(l, assign(l->a, r));
+        bool fixed = l->a->bit_width || is_fixed_lvalue(l->a);
+        Expr* pre = nullptr;
+        if (r->kind != ExprKind::InitList) {
+            if (!fixed || !scalar) pre = assigned_value_first(l, r, l->loc);
+        } else if (fn_ && !r->args().empty() && (scalar || trivial_copy_type(l->ty))) {
+            Var* t = new_temp(Types::unqual(l->ty), r->loc);
+            pre = assign(var_ref(t, r->loc), r);
+            r = var_ref(t, r->loc);
+        }
+        if (!fixed) {
+            if (l->ty->kind == TypeKind::Ptr) check_qual_drop(r, l->ty);
+            Expr* at = addr_of(l);
+            return comma(comma(pre, at), assign(un(ExprKind::Deref, l->ty, var_ref(comma_last(at)->var, l->loc)), r));
+        }
+        if (!scalar || pre || r->kind == ExprKind::Int || r->kind == ExprKind::Float || r->kind == ExprKind::InitList)
+            return comma(pre, comma(l, assign(l->a, r)));
         Var* t = new_temp(r->ty, r->loc);
         return comma(assign(var_ref(t, r->loc), r), comma(l, assign(l->a, var_ref(t, r->loc))));
     }
@@ -2852,6 +2869,24 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
     return bin(ExprKind::Assign, l->ty, l, cast(r, l->ty));
 }
 
+// C++17 evaluates the value of `l = v` before `l`. Stores `v` in a temporary if that can make a difference.
+Expr* Parser::assigned_value_first(Expr* l, Expr*& v, SrcLoc loc) {
+    if (!fn_ || in_runtime() || !(has_effects(l) || has_effects(v)) || v->kind == ExprKind::Int || v->kind == ExprKind::Float
+        || v->kind == ExprKind::InitList || (v->kind == ExprKind::Var && v->var->is_temp))
+        return nullptr;
+    if (v->ty->is_class() && !is_i128(v->ty) && !is_sf(v->ty) && designates_lvalue(v)) {
+        bool xv = comma_last(v)->xvalue, moved = comma_last(v)->moved;
+        Expr* set = pin_address(v, loc);
+        v->xvalue = xv, v->moved = moved;
+        return set;
+    }
+    if (!value_temp(v->ty) && !(v->ty->is_class() && trivial_copy_type(v->ty))) return nullptr;
+    Var* t = new_temp(Types::unqual(v->ty), loc);
+    Expr* set = bin(ExprKind::Assign, t->ty, var_ref(t, loc), v);
+    v = var_ref(t, loc);
+    return set;
+}
+
 Expr* Parser::compound_rhs_first(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     bool fixed = r->kind == ExprKind::Int || r->kind == ExprKind::Float || (r->kind == ExprKind::Var && r->var->is_temp);
     if (!fn_ || !(has_effects(r) || (cxx() && !fixed && !in_runtime() && has_effects(l)))) return nullptr;
@@ -2888,15 +2923,16 @@ Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         return comma(pre, a);
     }
     if (Expr* s = compound_rhs_first(op, l, r, loc)) return s;
-    if (cxx() && l->kind == ExprKind::Assign && l->ty->is_scalar() && is_simple_lvalue(l->a))
+    if (cxx() && l->kind == ExprKind::Assign && l->ty->is_scalar() && is_fixed_lvalue(l->a))
         return comma(l, compound_assign(op, l->a, r, loc));
     if (cxx() && l->kind == ExprKind::Comma && !l->lv_comma && comma_last(l)->kind == ExprKind::Assign && l->ty->is_scalar())
         return comma(l->a, compound_assign(op, l->b, r, loc));
     if (cxx() && l->kind == ExprKind::Assign && l->ty->is_scalar() && l->a->kind == ExprKind::Member
         && l->a->bit_width) {
-        Expr* pre = nullptr;
-        Expr* m = bind_once(l->a, pre, loc);
-        return comma(comma(pre, bin(ExprKind::Assign, m->ty, m, l->b)), compound_assign(op, m, r, loc));
+        Expr* v = l->b;
+        Expr* pre = assigned_value_first(l->a, v, loc);
+        Expr* m = bind_once(l->a, pre, loc, true);
+        return comma(comma(pre, bin(ExprKind::Assign, m->ty, m, v)), compound_assign(op, m, r, loc));
     }
     auto branch_lvalue = [](const Expr* e) {
         return lvalue_like(e) || (comma_last(e)->kind == ExprKind::Assign && e->ty->is_scalar());
@@ -2937,15 +2973,15 @@ bool Parser::has_effects(Expr* e) {
     }
 }
 
-Expr* Parser::bind_once(Expr* e, Expr*& pre, SrcLoc loc) {
+Expr* Parser::bind_once(Expr* e, Expr*& pre, SrcLoc loc, bool stored) {
     auto then = [&](Expr* x) { pre = comma(pre, x); };
     if (!fn_) return e;
     if (e->is_lvalue()) {
-        if (is_simple_lvalue(e)) return e;
+        if (stored ? is_fixed_lvalue(e) : is_simple_lvalue(e)) return e;
         if (e->kind == ExprKind::Member && e->bit_width) {
             Expr* obj = e->a;
             if (!obj->is_lvalue() && (obj->kind == ExprKind::Comma || designates_lvalue(obj))) then(pin_address(obj, loc));
-            else obj = bind_once(obj, pre, loc);
+            else obj = bind_once(obj, pre, loc, stored);
             Expr* m = member(obj, u32(e->ival), e->ty);
             m->in_union = e->in_union;
             m->bit_width = e->bit_width;
@@ -2959,6 +2995,12 @@ Expr* Parser::bind_once(Expr* e, Expr*& pre, SrcLoc loc) {
     Var* t = new_temp(e->ty, loc);
     then(assign(var_ref(t, loc), e));
     return var_ref(t, loc);
+}
+
+// Whether `e` is the same object after any store, unlike `a[a[0]]`.
+bool Parser::is_fixed_lvalue(const Expr* e) {
+    while (e->kind == ExprKind::Member) e = e->a;
+    return e->kind == ExprKind::Var;
 }
 
 bool Parser::is_simple_lvalue(Expr* e) {

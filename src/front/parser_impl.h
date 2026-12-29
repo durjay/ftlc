@@ -5413,13 +5413,15 @@ class Parser : TokenCursor, ParseState, SoftState {
     u32 ce_memo_floor_ = 0;
     [[gnu::noinline]] Expr* assign_value_first(Expr* l, Expr* r);
     Expr* assign(Expr* l, Expr* r, bool user = false);
+    Expr* assigned_value_first(Expr* l, Expr*& v, SrcLoc loc);
     Expr* compound_rhs_first(ExprKind op, Expr* l, Expr* r, SrcLoc loc);
     Expr* compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc);
     static bool has_effects(Expr* e);
+    static bool is_fixed_lvalue(const Expr* e);
     static bool is_simple_lvalue(Expr* e);
     static bool index_moves(const Expr* base, const Expr* idx);
     static bool is_pure(Expr* e);
-    Expr* bind_once(Expr* e, Expr*& pre, SrcLoc loc);
+    Expr* bind_once(Expr* e, Expr*& pre, SrcLoc loc, bool stored = false);
     Expr* pin_address(Expr*& e, SrcLoc loc);
     Expr* pin_address(Expr*& e, Type* t, SrcLoc loc);
     Expr* incdec(Expr* l, bool inc, bool post, SrcLoc loc);
