@@ -77,6 +77,7 @@ inline bool raises_fp_flag(const Inst* i) {
 #undef FTL_RAISES
 }
 inline bool is_pure(Op op) {
+    if (target_has_neon && !target_os_macos && op == Op::GOp) return false; // CRC32 stays behind the program's CPU check
 #define FTL_PURE(b) \
     (b(Op::Add) | b(Op::Sub) | b(Op::Mul) | b(Op::And) | b(Op::Or) | b(Op::Xor) | b(Op::Shl) | b(Op::Sar) | \
     b(Op::Shr) | b(Op::MulHS) | b(Op::MulHU) | b(Op::Rotl) | b(Op::Bswap) | b(Op::Clz) | b(Op::Ctz) | \

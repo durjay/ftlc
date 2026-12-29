@@ -569,7 +569,8 @@ String target_topic() {
         "\tthe widest vectors the optimizer uses\n"
         "-fx87-long-double\tlong double is the x87 80-bit type\n",
         "-march=<cpu>\tthe code is for ARMv8.0 and uses LSE atomics where the CPU\n"
-        "\thas them; armv8.1-a or newer, or +lse: LSE only\n",
+        "\thas them; armv8.1-a or newer, or +lse: LSE only;\n"
+        "\tarmv8.1-a or newer, or +crc: defines __ARM_FEATURE_CRC32\n",
         String("-mexec-model=reactor\tbuild a module without main: the host calls\n"
                "\t_initialize, then the exports\n"
                "-Wl,--max-memory=<bytes>\tthe most memory the module may grow to\n"
@@ -976,6 +977,7 @@ String macros_of_standard(i64 cxx_year) {
 Options parse_args(int argc, char** argv) {
     Options o;
     IsaState isa;
+    bool crc = Ftl::target_os_macos;
     if (argc < 2) help();
 #if FTLC_CUDA
     CudaOptions cuda;
@@ -1436,9 +1438,13 @@ Options parse_args(int argc, char** argv) {
         else if (Ftl::arch_info.arch == Ftl::Arch::A64
                  && (a.starts_with("-march=") || a.starts_with("-mcpu=") || a.ends_with("outline-atomics"))) {
             bool arch = a.starts_with("-march=");
-            bool lse = a.contains("+lse") || a.starts_with("-march=armv9") || (a.starts_with("-march=armv8.") && a.size() > 13 && a[13] != '0');
+            bool v81 = a.starts_with("-march=armv9") || (a.starts_with("-march=armv8.") && a.size() > 13 && a[13] != '0');
+            bool lse = a.contains("+lse") || v81;
             if (arch || a.contains("+nolse")) Ftl::a64_lse = Ftl::target_os_macos;
             Ftl::a64_lse |= lse && !a.contains("+nolse");
+            usize on = a.rfind("+crc"), off = a.rfind("+nocrc");
+            if (off != String::npos && (on == String::npos || on < off)) crc = false;
+            else if (arch || on != String::npos) crc = Ftl::target_os_macos || v81 || on != String::npos;
         }
         else if (a.starts_with("-mprefer-vector-width="))
             o.zmm = a == "-mprefer-vector-width=512";
@@ -1642,6 +1648,8 @@ Options parse_args(int argc, char** argv) {
     if (o.pic)
         o.predefs.insert(0, std::format("#define __pic__ {0}\n#define __PIC__ {0}\n", int(o.pic))
                                 + (o.pie ? std::format("#define __pie__ {0}\n#define __PIE__ {0}\n", int(o.pie)) : ""));
+    if (crc != Ftl::target_os_macos)
+        o.predefs.insert(0, crc ? "#define __ARM_FEATURE_CRC32 1\n" : "#undef __ARM_FEATURE_CRC32\n");
     if (o.link.unsigned_char != !Ftl::arch_info.char_signed)
         o.predefs = (o.link.unsigned_char ? "#define __CHAR_UNSIGNED__ 1\n" : "#undef __CHAR_UNSIGNED__\n") + o.predefs;
 #if FTLC_CUDA

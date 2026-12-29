@@ -374,6 +374,7 @@ struct HeaderInt {
 };
 const HeaderInt* find_header_int(StringView name);
 bool builtin_header(StringView name, bool cxx, bool angled = false);
+i64 a64_crc_builtin(StringView n);
 #if FTLC_CUDA
 inline constexpr StringView library_include = "<include>";
 #endif

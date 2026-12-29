@@ -440,6 +440,7 @@ static bool known_system_header(StringView name) {
         "avx512vlintrin.h", "avx512vlbwintrin.h", "avx512vldqintrin.h", "avx512vbmiintrin.h", "avx512vbmivlintrin.h",
         "avx512vbmi2intrin.h", "avx512vbmi2vlintrin.h", "avx512vpopcntdqintrin.h", "avx512vpopcntdqvlintrin.h",
         "avx512bitalgintrin.h", "avx512ifmaintrin.h", "avx512ifmavlintrin.h"};
+    if (target_has_neon && name == "arm_acle.h") return true;
     return any_of(hdrs, [&](StringView h) { return name == h; });
 }
 #if defined(FTL_OS_MACOS)
@@ -498,6 +499,15 @@ bool gnu_type_trait_name(StringView name) {
     return std::ranges::contains(std_traits, name.substr(2));
 }
 
+i64 a64_crc_builtin(StringView n) {
+    bool clang = n.starts_with("__builtin_arm_crc32");
+    if (!target_has_neon || (!clang && !n.starts_with("__builtin_aarch64_crc32"))) return -1;
+    n.remove_prefix(clang ? 19 : 23);
+    bool c = n.starts_with("c");
+    if (c) n.remove_prefix(1);
+    int bytes = n == "b" ? 1 : n == "h" ? 2 : n == "w" ? 4 : n == (clang ? "d" : "x") ? 8 : 0;
+    return bytes ? bytes << 4 | (c ? 0 : 6) : -1; // GOpKind::Crc32 and Crc32Ieee
+}
 static bool atomic_builtin_name(StringView n) {
     static const char* const names[] = {"__atomic_load", "__atomic_load_n", "__atomic_store", "__atomic_store_n",
         "__atomic_exchange", "__atomic_exchange_n", "__atomic_compare_exchange", "__atomic_compare_exchange_n",
@@ -1516,6 +1526,15 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
                     "bit_VAES (1 << 9)\nbit_VPCLMULQDQ (1 << 10)\nbit_AVX512VNNI (1 << 11)\nbit_AVX512BITALG (1 << 12)\n"
                     "bit_AVX512VPOPCNTDQ (1 << 14)\nbit_LAHF_LM (1 << 0)\n");
     }
+#elif defined(FTL_ARCH_A64)
+    if (included("arm_acle.h"))
+        fn("__dmb(t) ((void)__builtin_ftl_asm(33 | (0xD50330BFL | ((t) & 15L) << 8) << 8, 0))\n__dsb(t) ((void)__builtin_ftl_asm(33 | (0xD503309FL | ((t) & 15L) << 8) << 8, 0))\n__isb(t) ((void)__builtin_ftl_asm(33 | (0xD50330DFL | ((t) & 15L) << 8) << 8, 0))\n"
+           "__pld(p) __pldx(0, 0, 0, p)\n__pldx(w, l, s, p) __builtin_prefetch((const void*)(p), (w), (s) ? 0 : 3 - (l))\n"
+           "__pli(p) __plix(0, 0, p)\n__plix(l, s, p) ((void)(p))\n"
+           "__arm_rsr64(r) ({ unsigned long __ftl_r; __asm__ volatile(\"mrs %0, \" r : \"=r\"(__ftl_r)); __ftl_r; })\n"
+           "__arm_rsr(r) ((unsigned)__arm_rsr64(r))\n__arm_rsrp(r) ((void*)__arm_rsr64(r))\n"
+           "__arm_wsr64(r, v) ({ unsigned long __ftl_w = (v); __asm__ volatile(\"msr \" r \", %0\" : : \"r\"(__ftl_w)); })\n"
+           "__arm_wsr(r, v) __arm_wsr64(r, (unsigned)(v))\n__arm_wsrp(r, v) __arm_wsr64(r, (unsigned long)(v))\n");
 #endif
     if (included("endian.h"))
         fn("htobe16(x) __builtin_bswap16(x)\nbe16toh(x) __builtin_bswap16(x)\nhtole16(x) ((unsigned short)(x))\n"
@@ -3085,7 +3104,7 @@ struct Preprocessor {
                     && none_of(lacks_prefix, [&](const char* x) { return arg.starts_with(x); })
                     && (arg.starts_with("__builtin_ia32_") ? interner().in_base(interner().intern(arg))
                                                            : !fp_class_form(arg) && !unsupported_name(arg)))
-                || atomic_builtin_name(arg) || (lex_options.cxx && (arg == "__underlying_type" || arg == "__remove_cv" || arg == "__remove_reference" || arg == "__remove_cvref"
+                || a64_crc_builtin(arg) >= 0 || atomic_builtin_name(arg) || (lex_options.cxx && (arg == "__underlying_type" || arg == "__remove_cv" || arg == "__remove_reference" || arg == "__remove_cvref"
                                             || arg == "__remove_pointer" || gnu_type_trait_name(arg)));
         } else if (q == "__has_feature" || q == "__has_extension") {
             static const char* const cxx_features[] = {"cxx_access_control_sfinae", "cxx_alias_templates",

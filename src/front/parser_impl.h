@@ -3916,6 +3916,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         Expr* e;
         String name;
     };
+    Stmt* a64_crc_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc);
     Stmt* a64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc);
     Stmt* asm_bit_idiom(const String& t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins,
                         const Vec<String>& clobbers, SrcLoc loc);

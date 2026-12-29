@@ -399,6 +399,7 @@ static const char arch_int_macro[] = "__x86_64__";
 static const char arch_macros[] =
 #if defined(FTL_OS_MACOS)
     "__WCHAR_MAX__ 0x7fffffff\n__WCHAR_MIN__ (-__WCHAR_MAX__ - 1)\n__WCHAR_TYPE__ int\n__arm64__ 1\n__arm64 1\n"
+    "__ARM_FEATURE_CRC32 1\n"
 #else
     "__WCHAR_MAX__ 0xffffffffU\n__WCHAR_MIN__ 0U\n__WCHAR_TYPE__ unsigned int\n__CHAR_UNSIGNED__ 1\n"
 #endif

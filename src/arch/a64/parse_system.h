@@ -22,7 +22,38 @@ static i64 a64_system_register(StringView t) {
         if (t == name) return bits;
     return -1;
 }
+Stmt* Parser::a64_crc_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc) {
+    usize sp = t.find(' ');
+    i64 enc = sp == StringView::npos ? -1 : a64_crc_builtin("__builtin_aarch64_" + String(t.substr(0, sp)));
+    bool tied = outs.size() == 1 && outs[0].con == "+r";
+    if (enc < 0 || outs.size() != 1 || (!tied && outs[0].con != "=r" && outs[0].con != "=&r")) return nullptr;
+    const AsmOperand* use[3] = {};
+    StringView rest = t.substr(sp + 1);
+    for (int k = 0; k < 3; ++k) {
+        usize e = k < 2 ? rest.find(',') : rest.size();
+        if (e == StringView::npos) return nullptr;
+        StringView one = rest.substr(0, e);
+        rest.remove_prefix(k < 2 ? e + 1 : e);
+        if (!one.starts_with(k == 2 && enc >> 4 == 8 ? "%x" : "%w")) return nullptr;
+        one.remove_prefix(2);
+        for (usize j = 0; j < outs.size() + ins.size(); ++j) {
+            const AsmOperand& o = j ? ins[j - 1] : outs[0];
+            String name = "[" + o.name + "]";
+            ascii_lower(name);
+            if (one == std::to_string(j) || (!o.name.empty() && one == name)) use[k] = &o;
+        }
+        if (!use[k] || !(use[k]->e->ty->is_integer() || use[k]->e->ty->is_ptr()) || is_i128(use[k]->e->ty)) return nullptr;
+        if (k ? use[k] == &outs[0] ? !tied : use[k]->con != "r" && use[k]->con != "0" : use[k] != &outs[0]) return nullptr;
+    }
+    if (!outs[0].e->is_lvalue() || outs[0].e->ty->bitw) return nullptr;
+    Var* at = new_temp(ptr(outs[0].e->ty), loc);
+    auto get = [&](const AsmOperand* o) { return o == &outs[0] ? deref(var_ref(at, loc), loc) : o->e; };
+    Expr* crc = asm_expr(AsmOp::A64General, enc, {get(use[1]), get(use[2])}, loc);
+    Expr* set = assign(deref(var_ref(at, loc), loc), cast(crc, outs[0].e->ty));
+    return expr_stmt(cast(comma(assign(var_ref(at, loc), addr_of(outs[0].e)), set), void_type), loc);
+}
 Stmt* Parser::a64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc) {
+    if (Stmt* s = a64_crc_asm(t, outs, ins, loc)) return s;
     if (i64 w = a64_system_word(t); w >= 0 && outs.empty() && ins.empty())
         return expr_stmt(cast(asm_expr(AsmOp::A64Word, w, {}, loc), void_type), loc);
     bool sync = t.starts_with("isb mrs ");

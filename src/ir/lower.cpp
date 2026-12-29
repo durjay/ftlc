@@ -3632,6 +3632,16 @@ class Lowerer {
                     if (asm_op_is_x86_only(asm_imm_kind(e->ival)))
                         fatal(e->loc, "this x86 instruction (cpuid, rdtsc, xgetbv, lfence, sfence, x87) "
                                       "has no equivalent on {}", target_name());
+                if (asm_imm_kind(e->ival) == AsmOp::A64General) {
+                    i64 enc = asm_imm_arg(e->ival);
+                    auto operand = [&](Expr* a, Ty t) { return t == Ty::I64 ? value(a) : emit(Op::Trunc, t, {value(a)}); };
+                    Ty data = enc >> 4 == 8 ? Ty::I64 : Ty::I32;
+                    bool crc = static_cast<GOpKind>(enc & 15) != GOpKind::Rbit;
+                    Inst* x = operand(e->args()[0], crc ? Ty::I32 : data);
+                    Inst* r = emit(Op::GOp, x->ty, {x, crc ? operand(e->args()[1], data) : x});
+                    r->imm = enc;
+                    return x->ty == Ty::I64 ? r : emit(Op::ZExt, Ty::I64, {r});
+                }
                 Inst* c = f_->new_inst(Op::Syscall, Ty::I64);
                 c->imm = e->ival;
                 f_->constant_p |= asm_imm_kind(e->ival) == AsmOp::ConstantP;

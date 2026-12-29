@@ -4249,6 +4249,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case AsmOp::Isb:
             case AsmOp::Nop:
             case AsmOp::A64Word:
+            case AsmOp::A64General:
             case AsmOp::ClearCache:
             case AsmOp::ConstantP:
             case AsmOp::AsmStmt:

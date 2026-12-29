@@ -4683,6 +4683,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 }
                 return done(i, d);
             }
+            case Op::GOp: {
+                auto kind = static_cast<GOpKind>(i->imm & 15);
+                u32 bytes = u32(i->imm >> 4), d = D(i, S0);
+                if (kind == GOpKind::Rbit) a_.ins(rbit(bytes == 8, d, R(x, S0)));
+                else if (kind == GOpKind::Crc32 || kind == GOpKind::Crc32Ieee) {
+                    u32 crc = R(x, S0), data = R(i->ops[1], S1);
+                    a_.ins(crc32(u32(std::countr_zero(bytes)), kind == GOpKind::Crc32, d, crc, data));
+                } else fatal("internal: a64: general operation {} in {}: no arm64 form", i->imm & 15, codegen_fn);
+                return done(i, d);
+            }
             case Op::VToInt: return vec_to_int(i);
             case Op::VLane: {
                 u32 d = D(i, FS0), r = F(x, FS0);

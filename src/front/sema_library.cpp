@@ -4029,6 +4029,11 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         if (name == "__builtin_ftl_exc_unref") return exc_unref(x, rvalue(arg_at(a, 1)), loc);
         return exc_pin(x, loc);
     }
+    if (i64 enc = peek(1).kind == Tok::LParen ? a64_crc_builtin(name) : -1; enc >= 0) {
+        Type* t = enc >> 4 == 1 ? uchar_type : enc >> 4 == 2 ? ushort_type : enc >> 4 == 4 ? uint_type : ulong_type;
+        auto a = builtin_args(name, 2, loc);
+        return cast(asm_expr(AsmOp::A64General, enc, {cast(rvalue(a[0]), uint_type), cast(rvalue(a[1]), t)}, loc), uint_type);
+    }
     if (name == "__builtin_ftl_asm") {
         auto a = call_args();
         Expr* e = mk(ExprKind::Syscall, long_type, loc);
