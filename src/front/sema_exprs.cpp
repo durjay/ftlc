@@ -2819,6 +2819,16 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
             temp_dtor(t);
             return comma(init, copy_into(l, as_xvalue(var_ref(t, r->loc)), r->loc));
         }
+        // C++17 evaluates `r` before `l`. The order makes no difference for a variable, a temporary or a reference.
+        bool ref_var = r->kind == ExprKind::Deref && r->a->kind == ExprKind::Var && r->a->var->ty->kind == TypeKind::Ref;
+        if (const Expr* last = comma_last(r); cxx() && !in_runtime() && has_effects(l) && last->kind != ExprKind::Var
+            && !ref_var && designates_lvalue(r) && !trivial_copy_type(l->ty)) {
+            bool xv = r->xvalue || last->xvalue, moved = r->moved || last->moved;
+            Expr* first = pin_address(r, r->loc);
+            r->xvalue = xv, r->moved = moved;
+            Expr* e = comma(first, copy_into(l, r, l->loc));
+            return designates_lvalue(e) ? un(ExprKind::Deref, e->ty, addr_of(e)) : e;
+        }
         return copy_into(l, r, l->loc);
     }
     if (l->ty->kind == TypeKind::Array && r->kind == ExprKind::InitList && l->ty->base->needs_zero_init()) {
