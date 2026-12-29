@@ -7574,7 +7574,12 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
     if (!res_classes_.empty() && cls->is_class()) check_resource_copy(cls, dst, src, loc, construct);
     if (is_function_wrapper(cls) && !cls->sd->bases.empty() && src->ty->is_struct()
         && src->ty->sd == cls->sd) {
-        if ((construct ? cls->sd->sm.del(SmCopyCtor) : cls->sd->sm.del(SmCopyAssign)) && !is_move_source(src)) {
+        // The const of a temporary makes no difference: it becomes the new object.
+        const Expr* last = comma_last(src);
+        const bool temp = !src->xvalue && !last->xvalue
+            && (last->kind == ExprKind::Var ? last->var->prvalue || last->var->is_temp : !designates_lvalue(src));
+        const bool cnst = obj_const(src) && !(construct && temp);
+        if ((construct ? cls->sd->sm.del(SmCopyCtor) : cls->sd->sm.del(SmCopyAssign)) && (cnst || !is_move_source(src))) {
             diag_kind(DiagKind::DeletedFunction, {{DiagEntity::Type, cls}});
             copied_var_entity(src);
             fatal(loc, "call to deleted {} of '{}'", construct ? "copy constructor" : "copy assignment operator",
@@ -7582,7 +7587,8 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
         }
         Type* b = cls->sd->bases[0].ty;
         bool rv = is_rvalue(src);
-        Expr* s = un(ExprKind::Deref, b, cast(addr_of(materialize(src)), ptr(b)));
+        Type* sb = cnst ? Types::qual(b, Type::cv_const) : b;
+        Expr* s = un(ExprKind::Deref, sb, cast(addr_of(materialize(src)), ptr(sb)));
         s->xvalue = rv;
         Var* p = new_temp(ptr(cls), loc);
         Expr* setp = assign(var_ref(p, loc), addr_of(materialize(dst)));
