@@ -685,9 +685,43 @@ Stmt* Parser::asm_blob(
             && ((tmpl[p + 1] == 'h' && (std::isdigit(u8(tmpl[p + 2])) || tmpl[p + 2] == '['))
                 || (tmpl[p + 1] == '%' && p + 3 < tmpl.size() && tmpl[p + 3] == 'h'
                     && StringView("abcd").contains(tmpl[p + 2])));
-    for (Op& x : ops)
-        if ((x.abcd || high) && x.kind == 'r' && x.reg < 0 && x.match < 0 && (used_gpr & 0xf) != 0xf)
-            x.reg = take({0, 2, 1, 3}, used_gpr);
+    Vec<usize> plus;
+    for (usize k = 0; k < outs.size(); ++k)
+        if (outs[k].con.contains('+')) plus.push_back(k);
+    auto wants_abcd = [&](const Op& x) { return (x.abcd || high) && x.kind == 'r' && x.reg < 0 && x.match < 0; };
+    auto give_abcd = [&](Op& x) {
+        if (wants_abcd(x) && (used_gpr & 0xf) != 0xf) x.reg = take({0, 2, 1, 3}, used_gpr);
+    };
+    int free = 4 - std::popcount(used_gpr & 0xf);
+    if (high && std::ranges::count_if(ops, wants_abcd) > free) {
+        Vec<Op*> with_h;  // the operands that the template prints with %h
+        for (usize p = 0, alt = 0; p + 2 < tmpl.size(); ++p) {
+            if (tmpl[p] == '{' || tmpl[p] == '}') alt = tmpl[p] == '{';
+            if (alt && tmpl[p] == '|') p = min(tmpl.find('}', p), tmpl.size()), alt = 0;
+            if (p + 2 >= tmpl.size() || tmpl[p] != '%' || tmpl[++p] != 'h') continue;
+            usize n = 0, e = p + 1;
+            if (tmpl[e] == '[') {
+                String name = tmpl.substr(e + 1, tmpl.find(']', e) - e - 1);
+                while (n < ops.size() && ops[n].o->name != name) ++n;
+            } else if (std::isdigit(u8(tmpl[e]))) {
+                for (; e < tmpl.size() && e < p + 3 && std::isdigit(u8(tmpl[e])); ++e) n = n * 10 + usize(tmpl[e] - '0');
+                if (n >= ops.size() && n < ops.size() + plus.size()) n = plus[n - ops.size()];
+            } else {
+                continue;
+            }
+            if (n < ops.size()) with_h.push_back(&ops[ops[n].match < 0 ? n : usize(ops[n].match)]);
+        }
+        bool missed = false;
+        for (Op& x : ops) missed |= wants_abcd(x) && free-- <= 0 && contains(with_h, &x);
+        if (missed) {  // in operand order one of them would get no high byte
+            for (Op* x : with_h)
+                if (x->abcd) give_abcd(*x);
+            for (Op& x : ops)
+                if (x.abcd) give_abcd(x);
+            for (Op* x : with_h) give_abcd(*x);
+        }
+    }
+    for (Op& x : ops) give_abcd(x);
     usize nslots = 0;
     for (Op& x : ops) {
         if (x.kind == 'i') continue;
@@ -748,12 +782,14 @@ Stmt* Parser::asm_blob(
         if (x.kind == 'x' && x.in) text += xmm_move(x, true);
         if (x.kind == 'k' && x.in) text += "kmovq " + at(x.slot, base) + ", %k" + std::to_string(x.reg) + "\n";
     }
+    bool no_high = false;
     auto print = [&](const Op& x, char mod) -> String {
         u32 size = x.o->e->ty->kind == TypeKind::Array ? 8 : x.o->e->ty->size;
         if (mod == 'z') return size == 1 ? "b" : size == 2 ? "w" : size == 4 ? "l" : "q";
         switch (x.kind) {
             case 'r': {
                 if (mod == 'h' && x.reg < 4) return String("%") + "acdb"[x.reg] + "h";
+                no_high |= mod == 'h' && (x.reg >= 8 || x.abcd || (x.match >= 0 && ops[x.match].abcd));
                 if (mod == 'a') return "(" + reg64(x.reg) + ")";
                 int s = mod == 'b' ? 1 : mod == 'w' ? 2 : mod == 'k' ? 4 : mod == 'q' ? 8 : size <= 1 ? 1 : size == 2 ? 2 : size <= 4 ? 4 : 8;
                 return "%" + att_register_name(x.reg, s);
@@ -771,9 +807,6 @@ Stmt* Parser::asm_blob(
         return "";
     };
     String unique = std::to_string(lx_.strings.size());
-    Vec<usize> plus;
-    for (usize k = 0; k < outs.size(); ++k)
-        if (outs[k].con.contains('+')) plus.push_back(k);
     bool alt = false;
     for (usize p = 0; p < tmpl.size(); ++p) {
         char c = tmpl[p];
@@ -855,7 +888,8 @@ Stmt* Parser::asm_blob(
             unsupported(err + " in \"" + tmpl + "\"");
         return code;
     };
-    String code = assemble(false);
+    if (no_high) invalid = "invalid inline assembly: no register with a high byte is left in \"" + tmpl + "\"";
+    String code = no_high ? String() : assemble(false);
     if (dual && invalid.empty()) {
         u32 n = u32(code.size());
         code = String{char(n), char(n >> 8), char(n >> 16), char(n >> 24)} + code + assemble(true);
