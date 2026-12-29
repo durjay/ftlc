@@ -2103,6 +2103,7 @@ Stmt* Parser::local_decl() {
                     else if (!(fn_ && fn_->declared_inline)) g->undefined = true;
                 }
             }
+            retype_tag_clash(g, ty, false);
             {
                 Type *a = Types::unqual(g->ty), *b = Types::unqual(ty);
                 if (a->kind == TypeKind::Array && b->kind == TypeKind::Array && (a->count < 0 || b->count < 0))

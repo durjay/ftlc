@@ -856,12 +856,29 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
 #if FTLC_CUDA
                 }
 #endif
-                if (!cxx() && tu_main_lines_ && !in_runtime() && !ty->noproto && !f->ty->noproto
-                    && !ty->variadic && !f->ty->variadic && (f->link || f->ty->params.size() != ty->params.size())
+                bool clashes = !cxx() && !tag_clashes_.empty() && !in_runtime();
+                auto defined = [&](Func* c) {  // the function that a view stands for, with this file's type for its body
+                    if (clashes && tag_clash_between(c->ty, ty)) {
+                        if (c->body) tag_clash_types_.emplace_back(&c->ty, c->ty);
+                        c->ty = ty;
+                    }
+                    return c;
+                };
+                if (clashes && is(Tok::LBrace) && f->link) {
+                    Func* c = f;
+                    while (c->link) c = c->link;
+                    if (!c->runtime && c->ty->params.size() == ty->params.size() && same_register_classes(c->ty, ty)) {
+                        if (weak_in_unit(f)) made_weak(c);
+                        return defined(c);
+                    }
+                }
+                bool clash = clashes && ty->variadic == f->ty->variadic && ty->noproto == f->ty->noproto && tag_clash_between(f->ty, ty);
+                if (!cxx() && tu_main_lines_ && !in_runtime() && (clash || (!ty->noproto && !f->ty->noproto))
+                    && (clash || (!ty->variadic && !f->ty->variadic && (f->link || f->ty->params.size() != ty->params.size())))
                     && !tu_funcs_.contains(f) && same_register_classes(f->ty, ty)) {
                     Func* c = f;
                     while (c->link) c = c->link;
-                    if (is(Tok::LBrace) && c->body) return c;
+                    if (is(Tok::LBrace) && c->body) return defined(c);
                     Func* nf = make();
                     if (is(Tok::LBrace)) c->link = nf;
                     else nf->link = c;
@@ -872,7 +889,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                     return nf;
                 }
                 if (!cxx() && !f->body && f->ty->params.size() == f->hidden && !f->ty->variadic
-                    && ty->params.size() > hidden && same_type(f->ty->base, ty->base))
+                    && ty->params.size() > hidden
+                    && (same_type(f->ty->base, ty->base) || (clashes && tag_clash_between(f->ty->base, ty->base))))
                     f->ty = ty;
                 if (!cxx() && is(Tok::LBrace) && f->link && f->link->runtime) f->link = nullptr;
                 auto deduced = [&](Type* r) { return r == auto_ret_ || r == auto_ref_ret_ || r == decltype_auto_ret_; };

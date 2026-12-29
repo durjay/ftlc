@@ -1652,6 +1652,7 @@ Type* Parser::struct_spec() {
     Type** rt_slot = nullptr;
     if (!cxx() && !anon && !runtime_tags_.empty() && in_runtime())
         if (auto it = runtime_tags_.find(key); it != runtime_tags_.end()) rt_slot = &it->second;
+#if FTLC_CUDA
     Type*& slot = rt_slot ? *rt_slot : anon && !td_anon ? anon_slot : tags_[key];
     if (!cxx() && slot && !anon && !rt_slot && depth() == 0 && !nested_outer_ && slot->is_struct()
         && slot->sd->complete && slot->sd->def_pos && slot->sd->def_pos < user_start_ && !in_runtime()
@@ -1659,6 +1660,20 @@ Type* Parser::struct_spec() {
         runtime_tags_.try_emplace(key, slot);
         slot = nullptr;
     }
+#else
+    Type** at = rt_slot ? rt_slot : anon && !td_anon ? &anon_slot : &tags_[key];
+    auto library = [&] { return *at && (*at)->is_struct() && (*at)->sd->def_pos && (*at)->sd->def_pos < user_start_; };
+    if (!cxx() && !anon && !rt_slot && interner().in_base(key) && (!tag_clashes_.empty() || library()) && !in_runtime()) {
+        if (!exchange(tag_clashes_known_, true)) find_tag_clashes();
+        choose_tag(key);
+        at = &tags_[key];
+        if (is(Tok::LBrace) && depth() == 0 && library() && (*at)->sd->complete) {
+            note_tag_clash(key, *at, u32(tu_count_));
+            *at = nullptr;
+        }
+    }
+    Type*& slot = *at;
+#endif
 #if !FTLC_CUDA
     if (td_anon && slot) slot = nullptr;
 #endif
@@ -8138,6 +8153,37 @@ bool Parser::same_tags(const TagVersion& v, u32 name) const {
 
 const Parser::TagVersion* Parser::tu_prev_tag(u32 key, u32 name, bool def) {
 #else
+// Whether the tag or typedef at i, with the `*` after it, is a pointer to a structure that has the name of one of the library's.
+bool Parser::points_to_clash(usize i) {
+    if (tag_clashes_.empty()) return false;
+    usize k = i + 1;
+    while (toks_[k].kind == Tok::KwConst || toks_[k].kind == Tok::KwVolatile) ++k;
+    bool pointer = toks_[k].kind == Tok::Star;
+    u32 sym = toks_[i].sym;
+    if (const Entry* e = tu_distinct_typedefs_.contains(sym) ? lookup(sym) : nullptr; e && e->kind == EntryKind::Type) {
+        auto t = static_cast<Type*>(e->p);
+        for (; t->kind == TypeKind::Ptr; t = t->base) pointer = true;
+        if (!t->is_struct()) return false;
+        sym = t->sd->name;
+    }
+    return pointer && contains(tag_clashes_, sym, &TagClash::sym);
+}
+
+// Whether the structure defined at pos_ has a member, and not only a pointer to one, that is the library's structure in one of
+// this file and `unit` and the program's in the other.
+bool Parser::tag_clash_member(u32 unit) {
+    bool found = false;
+    for (usize i = pos_, end = closer(pos_); i < end; ++i) {
+        const Token &t = toks_[i], &n = toks_[i + 1];
+        if (t.kind == Tok::KwEnum && n.kind == Tok::Ident && toks_[i + 2].kind == Tok::LBrace) return false;
+        if ((t.kind != Tok::KwStruct && !(t.kind == Tok::Ident && t.sym == S_union)) || n.kind != Tok::Ident) continue;
+        usize k = i + 2;
+        while (toks_[k].kind == Tok::KwConst || toks_[k].kind == Tok::KwVolatile) ++k;
+        found |= toks_[k].kind != Tok::Star && tag_clash_in(n.sym, u32(tu_count_), unit);
+    }
+    return found;
+}
+
 Type* Parser::tu_same_class(u32 key, u32 name, SrcLoc loc) {
 #endif
     auto it = tu_prev_tags_.find(key);
@@ -8202,11 +8248,13 @@ Type* Parser::tu_same_class(const TagVersion& prev, u32 name, SrcLoc loc) {
         const Token& t = toks_[i];
         if (t.kind == Tok::LBrace) ++depth;
         if (t.kind == Tok::Eof || (t.kind == Tok::RBrace && depth && --depth == 0)) break;
-        if (t.kind == Tok::Ident && tu_distinct_typedefs_.contains(t.sym)) return nullptr;
+        if (t.kind == Tok::Ident && tu_distinct_typedefs_.contains(t.sym) && !points_to_clash(i)) return nullptr;
         if ((t.kind == Tok::KwStruct || (t.kind == Tok::Ident && t.sym == S_union))
-            && toks_[i + 1].kind == Tok::Ident && toks_[i + 1].sym != name && tu_distinct_tags_.contains(toks_[i + 1].sym))
+            && toks_[i + 1].kind == Tok::Ident && toks_[i + 1].sym != name
+            && tu_distinct_tags_.contains(toks_[i + 1].sym) && !points_to_clash(i + 1))
             return nullptr;
     }
+    if (k == SIZE_MAX && !cxx() && !tag_clashes_.empty() && tag_clash_member(it->second.t->sd->def_unit)) return nullptr;
 #endif
     if (k == SIZE_MAX) {
 #if FTLC_CUDA
@@ -8243,6 +8291,8 @@ Type* Parser::tu_same_class(const TagVersion& prev, u32 name, SrcLoc loc) {
         skip_class_body();
         return prev.t;
 #else
+        if (!cxx() && !tag_clashes_.empty() && !(unit_langs_ && lang_at(it->second.pos)))
+            view_tag_clashes(it->second.t->sd, it->second.pos, it->second.pos + (pos_ - from), loc);
         return it->second.t;
 #endif
     }
@@ -9174,6 +9224,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             fatal(loc, "multiple definition of '{}' (file-scope asm defines it too)",
                   interner().name(name));
         if (!asm_blobs_.empty()) retype_asm_data(g, ty);
+        retype_tag_clash(g, ty, !ds.is_extern || init || paren);
         if (g->ty->kind == TypeKind::Array && ty->kind == TypeKind::Array
             && (g->cdata().size() < ty->size || (g->ty->count < 0 && ty->count >= 0))) {
             g->ty = ty;

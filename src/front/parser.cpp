@@ -64,6 +64,7 @@ Program Parser::run() {
             if (peek().kind == Tok::Ident && peek().sym == sym_tu_end_) {
                 next();
                 end_translation_unit();
+                if (!cxx()) end_tag_clashes();
                 if (unit_langs_) set_lang(lang_at(pos_));
                 continue;
             }
@@ -85,6 +86,7 @@ Program Parser::run() {
         else top_level();
     }
     lib_prefix_ = false;
+    restore_clash_types();
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
         Vec<u32> keys;
         library_demand_keys(lx_.lib_load, keys);
@@ -2279,6 +2281,142 @@ void Parser::unit_header_statics() {
     for (auto& [old, c] : copies)
         for (Var::Reloc& r : c->relocs())
             if (auto it = copies.find(r.target); it != copies.end()) r.target = it->second;
+}
+
+// Finds the structures of the program that have the name of one of the library's.
+void Parser::find_tag_clashes() {
+    auto library = [&](u32 sym) -> Type* {
+        auto it = interner().in_base(sym) ? tags_.find(sym) : tags_.end();
+        if (it == tags_.end() || !it->second->is_struct()) return nullptr;
+        const StructDef* sd = it->second->sd;
+        return sd->complete && sd->def_pos && sd->def_pos < user_start_ ? it->second : nullptr;
+    };
+    const Token *at = toks_.data() + user_start_, *end = toks_.data() + prog_end_;
+    while (at < end && !(at->kind == Tok::LBrace && at[-1].kind == Tok::Ident && library(at[-1].sym))) ++at;
+    if (at == end) return;  // almost every program
+    u32 unit = 0;
+    usize depth = 0, value = SIZE_MAX;  // the depth of the initializer or enumerator that i is in
+    bool in_enum = false;
+    Vec<usize> parens;
+    for (usize i = user_start_; i < prog_end_; ++i) {
+        const Token& t = toks_[i];
+        if (t.kind == Tok::Ident && t.sym == sym_tu_end_) ++unit, depth = 0, value = SIZE_MAX, in_enum = false, parens.clear();
+        if (t.kind == Tok::LBrace && value == SIZE_MAX && !in_enum) {
+            i = max(i, closer(i));  // the body of a function
+            continue;
+        }
+        if (t.kind == Tok::KwEnum) in_enum = true;
+        else if (t.kind == Tok::LParen || t.kind == Tok::LBrace || t.kind == Tok::Semi) in_enum = false;
+        if (t.kind == Tok::LBrace) ++depth;
+        else if (t.kind == Tok::RBrace && depth) --depth;
+        if (t.kind == Tok::LParen) parens.push_back(i);
+        else if (t.kind == Tok::RParen && !parens.empty()) parens.pop_back();
+        if (t.kind == Tok::Assign) value = min(value, depth);
+        else if (value != SIZE_MAX && (depth < value || (t.kind == Tok::Semi && depth == value))) value = SIZE_MAX;
+        if (t.kind != Tok::KwStruct && !(t.kind == Tok::Ident && t.sym == S_union)) continue;
+        while (toks_[i + 1].kind == Tok::Ident && toks_[i + 1].sym == S___ftl_packed) ++i;
+        bool named = toks_[i + 1].kind == Tok::Ident;
+        if (toks_[i + 1 + named].kind != Tok::LBrace) continue;
+        i += 1 + named, ++depth;
+        u32 sym = toks_[i - 1].sym;
+        // One among the parameters of a function is not the file's.
+        Tok before = value == SIZE_MAX && !parens.empty() ? toks_[parens.back() - 1].kind : Tok::Semi;
+        if (before == Tok::Ident || before == Tok::RParen) continue;
+        Type* lib = named && !(unit_langs_ && lang_at(i)) ? library(sym) : nullptr;
+        if (!lib) continue;
+        note_tag_clash(sym, lib, unit);
+    }
+}
+
+void Parser::note_tag_clash(u32 sym, Type* lib, u32 unit) {
+    runtime_tags_.try_emplace(sym, lib);
+    auto c = std::ranges::find(tag_clashes_, sym, &TagClash::sym);
+    if (c == tag_clashes_.end()) c = tag_clashes_.insert(c, TagClash{lib, {}, SIZE_MAX, sym});
+    if (!contains(c->units, unit)) c->units.push_back(unit);
+}
+
+// At the first mention in a C file: a name is the program's structure in a file that defines it, and the library's in others.
+void Parser::choose_tag(u32 sym) {
+    auto c = std::ranges::find(tag_clashes_, sym, &TagClash::sym);
+    if (c == tag_clashes_.end() || exchange(c->chosen, tu_count_) == tu_count_) return;
+    Type*& now = tags_[sym];
+    bool own = contains(c->units, u32(tu_count_));
+    if (!own) now = c->lib;
+    else if (now == c->lib) now = nullptr;
+    c->lib->sd->def_unit = own ? 0 : UINT32_MAX;  // pointers to structures of different files are compatible
+}
+
+// Whether two types differ in a structure that is the library's in one file and the program's in another, or that has such a
+// member.
+bool Parser::tag_clash_between(Type* a, Type* b) {
+    for (; a->base && b->base && a->kind == b->kind; a = a->base, b = b->base)
+        for (usize i = 0; a->kind == TypeKind::Func && i < a->params.size() && i < b->params.size(); ++i)
+            if (tag_clash_between(a->params[i], b->params[i])) return true;
+    if (!a->is_struct() || !b->is_struct() || a->sd == b->sd || a->sd->name != b->sd->name) return false;
+    static const u32 anon = interner().intern("__anon_struct");
+    return contains(tag_clashes_, a->sd->name, &TagClash::sym) || (a->sd->name != anon && a->sd->def_unit != b->sd->def_unit);
+}
+
+// Whether a name is the library's structure in one of two files and the program's in the other.
+bool Parser::tag_clash_in(u32 sym, u32 unit, u32 other) {
+    auto c = std::ranges::find(tag_clashes_, sym, &TagClash::sym);
+    return c != tag_clashes_.end() && contains(c->units, unit) != contains(c->units, other);
+}
+
+// A type of an earlier file, with the structures that this file means by their names.
+Type* Parser::tag_clash_view(Type* t, SrcLoc loc) {
+    if (t->is_struct()) {
+        u32 sym = t->sd->name;
+        if (!contains(tag_clashes_, sym, &TagClash::sym)) return t;
+        choose_tag(sym);
+        Type*& now = tags_[sym];
+        if (!now) {
+            now = arena().make<Type>();
+            now->kind = TypeKind::Struct;
+            now->sd = arena().make<StructDef>();
+            now->sd->name = sym;
+            now->sd->is_union = t->sd->is_union;
+            tu_tag(sym, now, loc);
+        }
+        return now->sd == t->sd ? t : Types::qual(now, t->cv);
+    }
+    if (!t->base) return t;
+    Type* base = tag_clash_view(t->base, loc);
+    ThinVec<Type*> params = t->params;
+    bool same = base == t->base;
+    for (Type*& p : params) same &= p == exchange(p, tag_clash_view(p, loc));
+    if (same) return t;
+    Type* c = arena().make<Type>(*t);
+    c->ptr_cache = c->unq = c->quals = nullptr;
+    c->base = base, c->params = std::move(params);
+    return c;
+}
+
+// Gives the members of a structure that this file shares with an earlier one, defined at `from`, the types of this file.
+void Parser::view_tag_clashes(StructDef* sd, usize from, usize end, SrcLoc loc) {
+    for (Field& f : sd->fields) {
+        Type* e = f.ty->elem();
+        if (!e->is_struct()) f.ty = tag_clash_view(f.ty, loc);
+        else if (e->sd != sd && e->sd->def_pos > from && e->sd->def_pos < end) view_tag_clashes(e->sd, from, end, loc);
+    }
+}
+
+// Gives a variable of an earlier file the type that the current file declares, for this file only if another defines it.
+void Parser::retype_tag_clash(Var* g, Type* ty, bool defines) {
+    if (tag_clashes_.empty() || cxx() || in_runtime() || !tag_clash_between(g->ty, ty)) return;
+    if (!defines && !g->undefined && !g->weak_undef) tag_clash_types_.emplace_back(&g->ty, g->ty);
+    g->ty = ty;
+    g->data().resize(max<usize>(g->cdata().size(), ty->size), 0);
+}
+
+void Parser::restore_clash_types() {
+    for (; !tag_clash_types_.empty(); tag_clash_types_.pop_back()) *tag_clash_types_.back().first = tag_clash_types_.back().second;
+}
+
+void Parser::end_tag_clashes() {
+    restore_clash_types();
+    for (const TagClash& c : tag_clashes_)
+        if (auto it = tags_.find(c.sym); it != tags_.end() && it->second == c.lib) tags_.erase(it);
 }
 
 void Parser::c_names() {

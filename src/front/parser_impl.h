@@ -3377,6 +3377,27 @@ class Parser : TokenCursor, ParseState, SoftState {
     const Vec<u8>* unit_langs_ = parse_setup.unit_langs;
     Vec<usize> unit_starts_;
     void c_names();
+    struct TagClash {
+        Type* lib;
+        Vec<u32> units;
+        usize chosen;
+        u32 sym;
+    };
+    Vec<TagClash> tag_clashes_;
+    bool tag_clashes_known_ = false;
+    void find_tag_clashes();
+    void note_tag_clash(u32 sym, Type* lib, u32 unit);
+    void choose_tag(u32 sym);
+    bool tag_clash_between(Type* a, Type* b);
+    bool tag_clash_in(u32 sym, u32 unit, u32 other);
+    bool tag_clash_member(u32 unit);
+    bool points_to_clash(usize i);
+    Vec<Pair<Type**, Type*>> tag_clash_types_;
+    void restore_clash_types();
+    Type* tag_clash_view(Type* t, SrcLoc loc);
+    void view_tag_clashes(StructDef* sd, usize from, usize end, SrcLoc loc);
+    void retype_tag_clash(Var* g, Type* ty, bool defines);
+    void end_tag_clashes();
     usize user_end_ = 0;
     bool lib_cxx_ = false, units_started_ = false;
     bool no_static_pick_ = false;
