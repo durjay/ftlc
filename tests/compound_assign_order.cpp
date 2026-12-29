@@ -74,5 +74,8 @@ int main() {
     i = 0;
     a[i++] += Number{&i};
     v[i++] /= s[0].bits;
-    return a[0] != 21 || v[1] != 0 || i != 2 ? 10 : 0;
+    if (a[0] != 21 || v[1] != 0 || i != 2) return 10;
+    n[0] = -10;
+    n[0] /= s[0].bits++;  // its value is not a bit-field, but unsigned
+    return unsigned(n[0]) != (0u - 10) / 8 || s[0].bits != 9 ? 11 : 0;
 }

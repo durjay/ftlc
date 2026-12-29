@@ -1278,7 +1278,8 @@ Type* Parser::operand_type(Expr* e) {
     if (t->bf_of()) [[unlikely]]
         return t->bf_of();
     const Expr* m = comma_last(e);
-    if ((m->kind == ExprKind::Assign || m->kind == ExprKind::PreInc || m->kind == ExprKind::PostInc) && m->a)
+    // In C++ `b.x++` is not a bit-field: its value has the declared type.
+    if ((m->kind == ExprKind::Assign || m->kind == ExprKind::PreInc || (m->kind == ExprKind::PostInc && !cxx())) && m->a)
         m = m->a;
     if (m->kind != ExprKind::Member || !m->bit_width || !t->is_integer() || t->kind == TypeKind::Bool) return t;
     if (cxx() && t->is_enum) return t;
