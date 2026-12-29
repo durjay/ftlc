@@ -4171,6 +4171,9 @@ Expr* Parser::paren_primary(SrcLoc loc) {
     Override gt(no_gt_, false);
     Expr* e = expression();
     expect(Tok::RParen);
+    if (const Expr* l = comma_last(e); cxx() && fn_ && l->kind == ExprKind::Assign && l->ty->is_class() && !is_i128(l->ty)
+        && !is_sf(l->ty) && !is_cplx(l->ty) && designates_lvalue(e))
+        return un(ExprKind::Deref, l->ty, addr_of(e));  // `(a = b)` is the object `a`, not a copy
     return e;
 }
 
