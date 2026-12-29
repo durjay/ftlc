@@ -780,7 +780,69 @@ static constexpr HeaderInt gated_enumerators[] = {
         {"TCP_LISTEN", 0xA}, {"TCP_CLOSING", 0xB}, {"TCP_CLOSE_WAIT", 8}, {"TCP_FIN_WAIT1", 4}, {"TCP_FIN_WAIT2", 5},
         {"TCP_LAST_ACK", 9}, {"TCP_SYN_SENT", 2}, {"TCP_SYN_RECV", 3}, {"TCP_TIME_WAIT", 6}
 };
+#if defined(FTL_OS_LINUX)
+// Constants of <sys/socket.h>. They exist only with a header that includes it.
+static constexpr HeaderInt socket_ints[] = {
+    {"AF_FILE", 1}, {"AF_AX25", 3}, {"AF_IPX", 4}, {"AF_APPLETALK", 5}, {"AF_NETROM", 6}, {"AF_BRIDGE", 7},
+    {"AF_ATMPVC", 8}, {"AF_X25", 9}, {"AF_ROSE", 11}, {"AF_DECnet", 12}, {"AF_NETBEUI", 13}, {"AF_SECURITY", 14},
+    {"AF_KEY", 15}, {"AF_ROUTE", 16}, {"AF_ASH", 18}, {"AF_ECONET", 19}, {"AF_ATMSVC", 20}, {"AF_RDS", 21},
+    {"AF_SNA", 22}, {"AF_IRDA", 23}, {"AF_PPPOX", 24}, {"AF_WANPIPE", 25}, {"AF_LLC", 26}, {"AF_IB", 27},
+    {"AF_MPLS", 28}, {"AF_CAN", 29}, {"AF_TIPC", 30}, {"AF_BLUETOOTH", 31}, {"AF_IUCV", 32}, {"AF_RXRPC", 33},
+    {"AF_ISDN", 34}, {"AF_PHONET", 35}, {"AF_IEEE802154", 36}, {"AF_CAIF", 37}, {"AF_ALG", 38}, {"AF_NFC", 39},
+    {"AF_VSOCK", 40}, {"AF_KCM", 41}, {"AF_QIPCRTR", 42}, {"AF_SMC", 43}, {"AF_XDP", 44}, {"AF_MCTP", 45},
+    {"AF_MAX", 46},
+    {"PF_FILE", 1}, {"PF_AX25", 3}, {"PF_IPX", 4}, {"PF_APPLETALK", 5}, {"PF_NETROM", 6}, {"PF_BRIDGE", 7},
+    {"PF_ATMPVC", 8}, {"PF_X25", 9}, {"PF_ROSE", 11}, {"PF_DECnet", 12}, {"PF_NETBEUI", 13}, {"PF_SECURITY", 14},
+    {"PF_KEY", 15}, {"PF_ROUTE", 16}, {"PF_ASH", 18}, {"PF_ECONET", 19}, {"PF_ATMSVC", 20}, {"PF_RDS", 21},
+    {"PF_SNA", 22}, {"PF_IRDA", 23}, {"PF_PPPOX", 24}, {"PF_WANPIPE", 25}, {"PF_LLC", 26}, {"PF_IB", 27},
+    {"PF_MPLS", 28}, {"PF_CAN", 29}, {"PF_TIPC", 30}, {"PF_BLUETOOTH", 31}, {"PF_IUCV", 32}, {"PF_RXRPC", 33},
+    {"PF_ISDN", 34}, {"PF_PHONET", 35}, {"PF_IEEE802154", 36}, {"PF_CAIF", 37}, {"PF_ALG", 38}, {"PF_NFC", 39},
+    {"PF_VSOCK", 40}, {"PF_KCM", 41}, {"PF_QIPCRTR", 42}, {"PF_SMC", 43}, {"PF_XDP", 44}, {"PF_MCTP", 45},
+    {"PF_MAX", 46},
+    {"SOCK_RDM", 4}, {"SOCK_DCCP", 6}, {"SOCK_PACKET", 10},
+    {"SOL_RAW", 255}, {"SOL_DECNET", 261}, {"SOL_X25", 262}, {"SOL_PACKET", 263}, {"SOL_ATM", 264},
+    {"SOL_AAL", 265}, {"SOL_IRDA", 266}, {"SOL_NETBEUI", 267}, {"SOL_LLC", 268}, {"SOL_DCCP", 269},
+    {"SOL_NETLINK", 270}, {"SOL_TIPC", 271}, {"SOL_RXRPC", 272}, {"SOL_PPPOL2TP", 273}, {"SOL_BLUETOOTH", 274},
+    {"SOL_PNPIPE", 275}, {"SOL_RDS", 276}, {"SOL_IUCV", 277}, {"SOL_CAIF", 278}, {"SOL_ALG", 279}, {"SOL_NFC", 280},
+    {"SOL_KCM", 281}, {"SOL_TLS", 282}, {"SOL_XDP", 283}, {"SOL_MPTCP", 284}, {"SOL_MCTP", 285}, {"SOL_SMC", 286},
+    {"SO_NO_CHECK", 11}, {"SO_PRIORITY", 12}, {"SO_BSDCOMPAT", 14}, {"SO_PASSCRED", 16}, {"SO_RCVTIMEO_OLD", 20},
+    {"SO_SNDTIMEO_OLD", 21}, {"SO_SECURITY_AUTHENTICATION", 22}, {"SO_SECURITY_ENCRYPTION_TRANSPORT", 23},
+    {"SO_SECURITY_ENCRYPTION_NETWORK", 24}, {"SO_BINDTODEVICE", 25}, {"SO_ATTACH_FILTER", 26},
+    {"SO_GET_FILTER", 26}, {"SO_DETACH_BPF", 27}, {"SO_DETACH_FILTER", 27}, {"SO_PEERNAME", 28},
+    {"SO_TIMESTAMP", 29}, {"SO_TIMESTAMP_OLD", 29}, {"SO_ACCEPTCONN", 30}, {"SO_PEERSEC", 31},
+    {"SO_SNDBUFFORCE", 32}, {"SO_RCVBUFFORCE", 33}, {"SO_PASSSEC", 34}, {"SO_TIMESTAMPNS", 35},
+    {"SO_TIMESTAMPNS_OLD", 35}, {"SO_MARK", 36}, {"SO_TIMESTAMPING", 37}, {"SO_TIMESTAMPING_OLD", 37},
+    {"SO_PROTOCOL", 38}, {"SO_DOMAIN", 39}, {"SO_RXQ_OVFL", 40}, {"SO_WIFI_STATUS", 41}, {"SO_PEEK_OFF", 42},
+    {"SO_NOFCS", 43}, {"SO_LOCK_FILTER", 44}, {"SO_SELECT_ERR_QUEUE", 45}, {"SO_MAX_PACING_RATE", 47},
+    {"SO_BPF_EXTENSIONS", 48}, {"SO_ATTACH_BPF", 50}, {"SO_ATTACH_REUSEPORT_CBPF", 51},
+    {"SO_ATTACH_REUSEPORT_EBPF", 52}, {"SO_CNX_ADVICE", 53}, {"SO_MEMINFO", 55}, {"SO_INCOMING_NAPI_ID", 56},
+    {"SO_COOKIE", 57}, {"SO_PEERGROUPS", 59}, {"SO_TXTIME", 61}, {"SO_BINDTOIFINDEX", 62}, {"SO_TIMESTAMP_NEW", 63},
+    {"SO_TIMESTAMPNS_NEW", 64}, {"SO_TIMESTAMPING_NEW", 65}, {"SO_RCVTIMEO_NEW", 66}, {"SO_SNDTIMEO_NEW", 67},
+    {"SO_DETACH_REUSEPORT_BPF", 68}, {"SO_PREFER_BUSY_POLL", 69}, {"SO_BUSY_POLL_BUDGET", 70},
+    {"SO_NETNS_COOKIE", 71}, {"SO_BUF_LOCK", 72}, {"SO_RESERVE_MEM", 73}, {"SO_TXREHASH", 74}, {"SO_RCVMARK", 75},
+    {"SO_PASSPIDFD", 76}, {"SO_PEERPIDFD", 77},
+    {"SCM_SECURITY", 3}, {"SCM_PIDFD", 4}, {"SCM_TIMESTAMP", 29}, {"SCM_TIMESTAMPNS", 35}, {"SCM_TIMESTAMPING", 37},
+    {"SCM_WIFI_STATUS", 41}, {"SCM_TIMESTAMPING_OPT_STATS", 54}, {"SCM_TIMESTAMPING_PKTINFO", 58},
+    {"SCM_TXTIME", 61},
+    {"MSG_TRYHARD", 0x4}, {"MSG_PROXY", 0x10}, {"MSG_FIN", 0x200}, {"MSG_SYN", 0x400}, {"MSG_CONFIRM", 0x800},
+    {"MSG_RST", 0x1000}, {"MSG_ERRQUEUE", 0x2000}, {"MSG_WAITFORONE", 0x10000}, {"MSG_BATCH", 0x40000},
+    {"MSG_FASTOPEN", 0x20000000},
+    {"FIOSETOWN", 0x8901}, {"FIOGETOWN", 0x8903},
+    {"SIOCSPGRP", 0x8902}, {"SIOCGPGRP", 0x8904}, {"SIOCATMARK", 0x8905}, {"SIOCGSTAMP_OLD", 0x8906},
+    {"SIOCGSTAMPNS_OLD", 0x8907},
+};
+static constexpr const char* socket_headers
+    = " arpa/inet.h ifaddrs.h linux/atmbr2684.h linux/gsmmux.h linux/icmp.h linux/if.h linux/if_arp.h linux/if_bonding.h"
+      " linux/if_pppox.h linux/if_tunnel.h linux/ip6_tunnel.h linux/llc.h linux/mctp.h linux/mptcp.h linux/netdevice.h"
+      " linux/netfilter_bridge.h linux/route.h linux/vm_sockets.h linux/wireless.h net/if.h net/if_arp.h net/if_ppp.h"
+      " net/if_shaper.h net/route.h netdb.h netinet/ether.h netinet/icmp6.h netinet/if_ether.h netinet/igmp.h"
+      " netinet/in.h netinet/ip.h netinet/ip6.h netinet/ip_icmp.h netinet/tcp.h protocols/routed.h protocols/talkd.h"
+      " resolv.h sys/socket.h sys/socketvar.h ";
+#endif
 static const char* header_int_gate(const HeaderInt* c) {
+#if defined(FTL_OS_LINUX)
+    if (c >= socket_ints && c < std::end(socket_ints)) return socket_headers;
+#endif
     if (c >= gated_enumerators && c < std::end(gated_enumerators)) return "";
     if (c < gated_header_ints || c >= std::end(gated_header_ints)) return nullptr;
     struct Gate {
@@ -1039,55 +1101,6 @@ const HeaderInt* find_header_int(StringView name) {
         {"TFD_TIMER_ABSTIME", 1}, {"TFD_TIMER_CANCEL_ON_SET", 2}, {"FIONREAD", 21531}, {"FIONBIO", 21537}, {"TIOCOUTQ", 21521},
         {"SIOCINQ", 21531}, {"SIOCOUTQ", 21521}, {"EPOLLET", 0x80000000u, 'u'}, {"SA_NOCLDSTOP", 1},
         {"SA_NOCLDWAIT", 2},
-#if defined(FTL_OS_LINUX)
-        {"AF_FILE", 1}, {"AF_AX25", 3}, {"AF_IPX", 4}, {"AF_APPLETALK", 5}, {"AF_NETROM", 6}, {"AF_BRIDGE", 7},
-        {"AF_ATMPVC", 8}, {"AF_X25", 9}, {"AF_ROSE", 11}, {"AF_DECnet", 12}, {"AF_NETBEUI", 13}, {"AF_SECURITY", 14},
-        {"AF_KEY", 15}, {"AF_ROUTE", 16}, {"AF_ASH", 18}, {"AF_ECONET", 19}, {"AF_ATMSVC", 20}, {"AF_RDS", 21},
-        {"AF_SNA", 22}, {"AF_IRDA", 23}, {"AF_PPPOX", 24}, {"AF_WANPIPE", 25}, {"AF_LLC", 26}, {"AF_IB", 27},
-        {"AF_MPLS", 28}, {"AF_CAN", 29}, {"AF_TIPC", 30}, {"AF_BLUETOOTH", 31}, {"AF_IUCV", 32}, {"AF_RXRPC", 33},
-        {"AF_ISDN", 34}, {"AF_PHONET", 35}, {"AF_IEEE802154", 36}, {"AF_CAIF", 37}, {"AF_ALG", 38}, {"AF_NFC", 39},
-        {"AF_VSOCK", 40}, {"AF_KCM", 41}, {"AF_QIPCRTR", 42}, {"AF_SMC", 43}, {"AF_XDP", 44}, {"AF_MCTP", 45},
-        {"AF_MAX", 46},
-        {"PF_FILE", 1}, {"PF_AX25", 3}, {"PF_IPX", 4}, {"PF_APPLETALK", 5}, {"PF_NETROM", 6}, {"PF_BRIDGE", 7},
-        {"PF_ATMPVC", 8}, {"PF_X25", 9}, {"PF_ROSE", 11}, {"PF_DECnet", 12}, {"PF_NETBEUI", 13}, {"PF_SECURITY", 14},
-        {"PF_KEY", 15}, {"PF_ROUTE", 16}, {"PF_ASH", 18}, {"PF_ECONET", 19}, {"PF_ATMSVC", 20}, {"PF_RDS", 21},
-        {"PF_SNA", 22}, {"PF_IRDA", 23}, {"PF_PPPOX", 24}, {"PF_WANPIPE", 25}, {"PF_LLC", 26}, {"PF_IB", 27},
-        {"PF_MPLS", 28}, {"PF_CAN", 29}, {"PF_TIPC", 30}, {"PF_BLUETOOTH", 31}, {"PF_IUCV", 32}, {"PF_RXRPC", 33},
-        {"PF_ISDN", 34}, {"PF_PHONET", 35}, {"PF_IEEE802154", 36}, {"PF_CAIF", 37}, {"PF_ALG", 38}, {"PF_NFC", 39},
-        {"PF_VSOCK", 40}, {"PF_KCM", 41}, {"PF_QIPCRTR", 42}, {"PF_SMC", 43}, {"PF_XDP", 44}, {"PF_MCTP", 45},
-        {"PF_MAX", 46},
-        {"SOCK_RDM", 4}, {"SOCK_DCCP", 6}, {"SOCK_PACKET", 10},
-        {"SOL_RAW", 255}, {"SOL_DECNET", 261}, {"SOL_X25", 262}, {"SOL_PACKET", 263}, {"SOL_ATM", 264},
-        {"SOL_AAL", 265}, {"SOL_IRDA", 266}, {"SOL_NETBEUI", 267}, {"SOL_LLC", 268}, {"SOL_DCCP", 269},
-        {"SOL_NETLINK", 270}, {"SOL_TIPC", 271}, {"SOL_RXRPC", 272}, {"SOL_PPPOL2TP", 273}, {"SOL_BLUETOOTH", 274},
-        {"SOL_PNPIPE", 275}, {"SOL_RDS", 276}, {"SOL_IUCV", 277}, {"SOL_CAIF", 278}, {"SOL_ALG", 279}, {"SOL_NFC", 280},
-        {"SOL_KCM", 281}, {"SOL_TLS", 282}, {"SOL_XDP", 283}, {"SOL_MPTCP", 284}, {"SOL_MCTP", 285}, {"SOL_SMC", 286},
-        {"SO_NO_CHECK", 11}, {"SO_PRIORITY", 12}, {"SO_BSDCOMPAT", 14}, {"SO_PASSCRED", 16}, {"SO_RCVTIMEO_OLD", 20},
-        {"SO_SNDTIMEO_OLD", 21}, {"SO_SECURITY_AUTHENTICATION", 22}, {"SO_SECURITY_ENCRYPTION_TRANSPORT", 23},
-        {"SO_SECURITY_ENCRYPTION_NETWORK", 24}, {"SO_BINDTODEVICE", 25}, {"SO_ATTACH_FILTER", 26},
-        {"SO_GET_FILTER", 26}, {"SO_DETACH_BPF", 27}, {"SO_DETACH_FILTER", 27}, {"SO_PEERNAME", 28},
-        {"SO_TIMESTAMP", 29}, {"SO_TIMESTAMP_OLD", 29}, {"SO_ACCEPTCONN", 30}, {"SO_PEERSEC", 31},
-        {"SO_SNDBUFFORCE", 32}, {"SO_RCVBUFFORCE", 33}, {"SO_PASSSEC", 34}, {"SO_TIMESTAMPNS", 35},
-        {"SO_TIMESTAMPNS_OLD", 35}, {"SO_MARK", 36}, {"SO_TIMESTAMPING", 37}, {"SO_TIMESTAMPING_OLD", 37},
-        {"SO_PROTOCOL", 38}, {"SO_DOMAIN", 39}, {"SO_RXQ_OVFL", 40}, {"SO_WIFI_STATUS", 41}, {"SO_PEEK_OFF", 42},
-        {"SO_NOFCS", 43}, {"SO_LOCK_FILTER", 44}, {"SO_SELECT_ERR_QUEUE", 45}, {"SO_MAX_PACING_RATE", 47},
-        {"SO_BPF_EXTENSIONS", 48}, {"SO_ATTACH_BPF", 50}, {"SO_ATTACH_REUSEPORT_CBPF", 51},
-        {"SO_ATTACH_REUSEPORT_EBPF", 52}, {"SO_CNX_ADVICE", 53}, {"SO_MEMINFO", 55}, {"SO_INCOMING_NAPI_ID", 56},
-        {"SO_COOKIE", 57}, {"SO_PEERGROUPS", 59}, {"SO_TXTIME", 61}, {"SO_BINDTOIFINDEX", 62}, {"SO_TIMESTAMP_NEW", 63},
-        {"SO_TIMESTAMPNS_NEW", 64}, {"SO_TIMESTAMPING_NEW", 65}, {"SO_RCVTIMEO_NEW", 66}, {"SO_SNDTIMEO_NEW", 67},
-        {"SO_DETACH_REUSEPORT_BPF", 68}, {"SO_PREFER_BUSY_POLL", 69}, {"SO_BUSY_POLL_BUDGET", 70},
-        {"SO_NETNS_COOKIE", 71}, {"SO_BUF_LOCK", 72}, {"SO_RESERVE_MEM", 73}, {"SO_TXREHASH", 74}, {"SO_RCVMARK", 75},
-        {"SO_PASSPIDFD", 76}, {"SO_PEERPIDFD", 77},
-        {"SCM_SECURITY", 3}, {"SCM_PIDFD", 4}, {"SCM_TIMESTAMP", 29}, {"SCM_TIMESTAMPNS", 35}, {"SCM_TIMESTAMPING", 37},
-        {"SCM_WIFI_STATUS", 41}, {"SCM_TIMESTAMPING_OPT_STATS", 54}, {"SCM_TIMESTAMPING_PKTINFO", 58},
-        {"SCM_TXTIME", 61},
-        {"MSG_TRYHARD", 0x4}, {"MSG_PROXY", 0x10}, {"MSG_FIN", 0x200}, {"MSG_SYN", 0x400}, {"MSG_CONFIRM", 0x800},
-        {"MSG_RST", 0x1000}, {"MSG_ERRQUEUE", 0x2000}, {"MSG_WAITFORONE", 0x10000}, {"MSG_BATCH", 0x40000},
-        {"MSG_FASTOPEN", 0x20000000},
-        {"FIOSETOWN", 0x8901}, {"FIOGETOWN", 0x8903},
-        {"SIOCSPGRP", 0x8902}, {"SIOCGPGRP", 0x8904}, {"SIOCATMARK", 0x8905}, {"SIOCGSTAMP_OLD", 0x8906},
-        {"SIOCGSTAMPNS_OLD", 0x8907},
-#endif
         {"FPE_INTDIV", 1}, {"FPE_INTOVF", 2}, {"FPE_FLTDIV", 3}, {"FPE_FLTOVF", 4}, {"FPE_FLTUND", 5},
         {"FPE_FLTRES", 6}, {"FPE_FLTINV", 7}, {"FPE_FLTSUB", 8}, {"SEGV_MAPERR", 1}, {"SEGV_ACCERR", 2},
         {"BUS_ADRALN", 1}, {"BUS_ADRERR", 2}, {"BUS_OBJERR", 3}, {"ILL_ILLOPC", 1}, {"ILL_ILLOPN", 2},
@@ -1237,9 +1250,17 @@ const HeaderInt* find_header_int(StringView name) {
     constexpr usize common = sizeof header_ints / sizeof header_ints[0];
     constexpr usize arch = common + sizeof arch_header_ints / sizeof arch_header_ints[0];
     constexpr usize gated = arch + sizeof gated_header_ints / sizeof gated_header_ints[0];
-    constexpr usize count = gated + sizeof gated_enumerators / sizeof gated_enumerators[0];
+    constexpr usize enums = gated + sizeof gated_enumerators / sizeof gated_enumerators[0];
+#if defined(FTL_OS_LINUX)
+    constexpr usize count = enums + sizeof socket_ints / sizeof socket_ints[0];
+#else
+    constexpr usize count = enums;
+#endif
     static_assert(count < 65536);
     static constexpr auto entry = [](usize i) -> const HeaderInt& {
+#if defined(FTL_OS_LINUX)
+        if (i >= enums) return socket_ints[i - enums];
+#endif
         return i < common ? header_ints[i]
             : i < arch    ? arch_header_ints[i - common]
             : i < gated   ? gated_header_ints[i - arch]
