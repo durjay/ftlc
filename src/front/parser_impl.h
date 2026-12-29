@@ -6665,6 +6665,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool special_part_hidden(StructDef* sd, Type* t, bool construct, bool mv, u8 min_access);
     bool parts_hidden(StructDef* sd, bool construct, bool move);
     bool special_deleted(Type* t, bool construct, bool move);
+    bool lib_copy_deleted(Type* t);
     bool special_deleted_uncached(StructDef* m, bool construct, bool move);
     UnorderedMap<const StructDef*, u8> special_deleted_;
     UnorderedMap<const StructDef*, bool> default_ctor_parts_;

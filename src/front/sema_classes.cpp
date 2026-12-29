@@ -7500,6 +7500,12 @@ bool Parser::special_deleted(Type* t, bool construct, bool move) {
     return r;
 }
 
+bool Parser::lib_copy_deleted(Type* t) {
+    t = t->elem();
+    if (!t->is_class() || t->sd->user_class || !special_deleted(t, true, false)) return false;
+    return !lib_tmpl(t, "pair") || any_of(t->sd->fields, [&](const Field& f) { return lib_copy_deleted(f.ty); });
+}
+
 bool Parser::special_deleted_uncached(StructDef* m, bool construct, bool move) {
     SpecialMember mk = construct ? SpecialMember::MoveCtor : SpecialMember::MoveAssign;
     if (move && no_implicit_move(m) && !has_kind(special_kinds(m, false), mk)) move = false;
@@ -7841,7 +7847,6 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             seq = comma(seq, part_done(tm, copy_into(d, v, loc, construct, InitKind::Direct, base_part)));
         }
     if (construct) seq = comma(seq, store_class_id(cls, dst));
-    CopyPart member_part{false, true, src_const};
     const ThinVec<Field>& fields = cls->sd->fields;
     auto unsigned_of = [](u32 size) {
         return size == 1 ? uchar_type : size == 2 ? ushort_type : size == 4 ? uint_type : ulong_type;
@@ -7882,7 +7887,10 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
         Type* ut = f.ty;
         if (f.bit_width && (ut->kind == TypeKind::Bool || ut->bitw) && ut->size <= 8) ut = unsigned_of(ut->size);
         Expr* d = member(dst, f.offset, ut);
-        Expr* v = member(s, f.offset, src_const && ut->is_struct() && !f.is_mutable ? Types::qual(ut, Type::cv_const) : ut);
+        // A const member of an rvalue is copied. Without its const, a library class with a deleted copy would be copied bit by bit.
+        bool no_copy = cxx() && construct && f.is_const && lib_copy_deleted(f.ty);
+        bool part_const = no_copy || (src_const && !f.is_mutable);
+        Expr* v = member(s, f.offset, part_const && ut->is_struct() ? Types::qual(ut, Type::cv_const) : ut);
         d->in_union |= f.in_union, v->in_union |= f.in_union;
         if (f.bit_width && ut->size <= 8)
             d->bit_width = v->bit_width = f.bit_width, d->bit_offset = v->bit_offset = f.bit_offset;
@@ -7891,6 +7899,7 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             seq = comma(seq, bin(ExprKind::Assign, f.ty, member(dst, f.offset, f.ty), mk(ExprKind::InitList, f.ty, loc)));
         if (f.ty->is_class() || f.ty->kind == TypeKind::Array) copied(d, false);
         usize tm = temps_.size();
+        CopyPart member_part{false, true, src_const || no_copy};
         if (f.ty->is_class())
             seq = comma(seq, part_done(tm, copy_into(d, v, loc, construct, InitKind::Direct, member_part)));
         else if (f.ty->kind == TypeKind::Array)
