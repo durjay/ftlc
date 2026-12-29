@@ -38,7 +38,11 @@ int main(void) {
 
     n = 0;  // in order: leaf 0, then the others
     __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "0"(n++), "1"(n++), "2"(n++));
-    return n != 3 || a != leaf0 ? 9 : 0;
+    if (n != 3 || a != leaf0) return 9;
+
+    volatile int* none = 0;  // of an input in memory only the address is evaluated
+    __asm__ volatile("rdtsc" : "=a"(a), "=d"(d) : "m"(none[n++]));
+    return n != 4 ? 10 : 0;
 }
 #else
 int main(void) { return 0; }

@@ -397,7 +397,9 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
         for (Operand& o : ins) {
             if (o.e->kind == ExprKind::Var || o.e->kind == ExprKind::Int) continue;
             if (!std::ranges::contains(read, reg_of(o))) {
-                if (effects(o)) seq = comma(seq, cast(o.e, void_type));
+                // Of an input in memory only the address is evaluated.
+                bool address = o.con == "m" && o.e->is_lvalue() && !o.e->bit_width;
+                if (effects(o)) seq = comma(seq, cast(address ? addr_of(o.e) : o.e, void_type));
                 continue;
             }
             Var* v = new_temp(long_type, loc);
