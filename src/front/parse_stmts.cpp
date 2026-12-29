@@ -2213,6 +2213,7 @@ Stmt* Parser::local_decl() {
             if (is_function_wrapper(ty) && is(Tok::Assign)) {
                 next();
                 Var* v = add_local(name, ty, dloc);
+                if (dcv && cxx()) v->cv = dcv;
                 Stmt* d = decl_stmt(v, dloc);
                 d->expr = init_function(var_ref(v, dloc), wrapper_copy_source(ty, initializer(), dloc), dloc);
                 group->list().push_back(d);
