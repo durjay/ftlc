@@ -414,10 +414,17 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
             Expr* v = in_value(regs[i]);
             args.push_back(v ? v : int_lit(0, long_type, loc));
         }
-        for (const Operand& o : ins)
-            if (reg_of(o).empty()) unsupported();
+        Expr* seq = nullptr;
+        for (const Operand& o : ins) {
+            if (!reg_of(o).empty()) continue;
+            // The system call reads all memory as it is: of a memory input only the side effects of its address are left.
+            bool of_void = o.e->kind == ExprKind::Cast && o.e->moved && o.e->ty->kind == TypeKind::Void;  // *(void*)p
+            bool object = of_void || o.e->is_lvalue() || (cxx() && designates_lvalue(o.e));
+            if (o.con != "m" || !object || o.e->bit_width) unsupported();
+            if (has_effects(o.e)) seq = comma(seq, cast(of_void ? o.e->a : addr_of(o.e), void_type));
+        }
         Var* r = new_temp(long_type, loc);
-        Expr* seq = assign(var_ref(r, loc), op(AsmOp::Syscall, args));
+        seq = comma(seq, assign(var_ref(r, loc), op(AsmOp::Syscall, args)));
         return stmt_of(store_outputs(seq, {{"rax", {r, 0}}}));
     }
     if (t == ".byte 0x0f,0x01,0xd0") t = "xgetbv";
