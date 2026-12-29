@@ -2782,7 +2782,10 @@ Expr* Parser::bind_once(Expr* e, Expr*& pre, SrcLoc loc) {
     if (e->is_lvalue()) {
         if (is_simple_lvalue(e)) return e;
         if (e->kind == ExprKind::Member && e->bit_width) {
-            Expr* m = member(bind_once(e->a, pre, loc), u32(e->ival), e->ty);
+            Expr* obj = e->a;
+            if (!obj->is_lvalue() && (obj->kind == ExprKind::Comma || designates_lvalue(obj))) then(pin_address(obj, loc));
+            else obj = bind_once(obj, pre, loc);
+            Expr* m = member(obj, u32(e->ival), e->ty);
             m->in_union = e->in_union;
             m->bit_width = e->bit_width;
             m->bit_offset = e->bit_offset;

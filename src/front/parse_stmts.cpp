@@ -299,6 +299,11 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     for (const Operand& o : ins)
         if (o.con.size() == 1 && o.con[0] >= '0' && o.con[0] <= '9' && usize(o.con[0] - '0') >= outs.size())
             fatal(loc, "matching constraint references invalid operand number");
+    for (const Vec<Operand>* v : {&outs, &ins})
+        for (const Operand& o : *v)
+            if (o.e->kind == ExprKind::Member && o.e->bit_width && o.con.find_first_of("moV") != String::npos
+                && o.con.find_first_not_of("=+&%,? moVin") == String::npos)
+                fatal(o.e->loc, "cannot take the address of a bit-field");
     for (Operand& o : outs)
         if (cxx() && !o.e->is_lvalue() && designates_lvalue(o.e)) o.e = deref(addr_of(o.e), o.e->loc);
     String t;
@@ -488,7 +493,7 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     Vec<Expr*> out_lv(outs.size(), nullptr);
     for (usize k = 0; k < outs.size(); ++k) {
         Expr* l = outs[k].e;
-        if (l->is_lvalue() && has_effects(l)) side = comma(side, pin_address(l, loc));
+        if (l->is_lvalue() && has_effects(l)) l = bind_once(l, side, loc);
         out_lv[k] = l;
     }
     Expr* tied = nullptr;
@@ -879,8 +884,8 @@ Stmt* Parser::asm_blob(
     lx_.strings.push_back(std::move(code));
     if (direct) {
         Expr* seq = nullptr;
-        if (Expr* e = direct_out ? direct_out->o->e : nullptr; e && e->is_lvalue() && e->kind != ExprKind::Var && !e->bit_width)
-            seq = pin_address(direct_out->o->e, loc);
+        if (Expr* e = direct_out ? direct_out->o->e : nullptr; e && e->is_lvalue() && e->kind != ExprKind::Var)
+            direct_out->o->e = e->bit_width ? bind_once(e, seq, loc) : (seq = pin_address(e, loc), e);
         Expr* args[7] = {};
         int used = 0;
         for (Op& x : ops) {
@@ -911,8 +916,10 @@ Stmt* Parser::asm_blob(
     auto slot_as = [&](usize k, Type* t) { return deref(cast(addr_of(slot(k)), ptr(t)), loc); };
     Expr* seq = nullptr;
     for (Op& x : ops)
-        if (x.out && x.kind != 'm' && x.o->e->is_lvalue() && x.o->e->kind != ExprKind::Var && !x.o->e->bit_width)
-            seq = comma(seq, pin_address(x.o->e, loc));
+        if (x.out && x.kind != 'm' && x.o->e->is_lvalue() && x.o->e->kind != ExprKind::Var) {
+            if (x.o->e->bit_width) x.o->e = bind_once(x.o->e, seq, loc);
+            else seq = comma(seq, pin_address(x.o->e, loc));
+        }
     for (Op& x : ops) {
         Expr* e = x.o->e;
         if (x.kind == 'm') {
