@@ -382,6 +382,30 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
         return e;
     };
     auto stmt_of = [&](Expr* e) { return expr_stmt(cast(e, void_type), loc); };
+    // Side effects of operands happen once, in order and before the instruction, also in inputs that it does not read.
+    auto operand_effects = [&](std::initializer_list<StringView> read) {
+        Expr* seq = nullptr;
+        auto effects = [](const Operand& o) { return has_effects(o.e); };
+        if (!any_of(outs, effects) && !any_of(ins, effects)) return seq;
+        for (Operand& o : outs) {
+            Expr*& e = o.e->kind == ExprKind::Member && o.e->bit_width ? o.e->a : o.e;
+            const Expr* base = e;
+            while (base->kind == ExprKind::Member) base = base->a;
+            if (base->kind != ExprKind::Var && (e->is_lvalue() || designates_lvalue(e)))
+                seq = comma(seq, pin_address(e, loc));
+        }
+        for (Operand& o : ins) {
+            if (o.e->kind == ExprKind::Var || o.e->kind == ExprKind::Int) continue;
+            if (!std::ranges::contains(read, reg_of(o))) {
+                if (effects(o)) seq = comma(seq, cast(o.e, void_type));
+                continue;
+            }
+            Var* v = new_temp(long_type, loc);
+            seq = comma(seq, assign(var_ref(v, loc), cast(decay(o.e), long_type)));
+            o.e = var_ref(v, loc);
+        }
+        return seq;
+    };
     auto store_outputs = [&](Expr* seq, const Vec<Pair<String, Pair<Var*, int>>>& parts) {
         for (const Operand& o : outs) {
             String r = reg_of(o);
@@ -406,6 +430,7 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     bool outs_named = std::ranges::all_of(outs, [&](const Operand& o) { return !reg_of(o).empty(); });
     if (t == "syscall" && outs_named) {
         static const char* const regs[] = {"rax", "rdi", "rsi", "rdx", "r10", "r8", "r9"};
+        Expr* seq = operand_effects({"rax", "rdi", "rsi", "rdx", "r10", "r8", "r9"});
         Vec<Expr*> args;
         usize used = 0;
         for (usize i = 0; i < 7; ++i)
@@ -417,12 +442,13 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
         for (const Operand& o : ins)
             if (reg_of(o).empty()) unsupported();
         Var* r = new_temp(long_type, loc);
-        Expr* seq = assign(var_ref(r, loc), op(AsmOp::Syscall, args));
+        seq = comma(seq, assign(var_ref(r, loc), op(AsmOp::Syscall, args)));
         return stmt_of(store_outputs(seq, {{"rax", {r, 0}}}));
     }
     if (t == ".byte 0x0f,0x01,0xd0") t = "xgetbv";
     if ((t == "cpuid" || t == "xgetbv" || t == "rdtsc") && outs_named) {
-        Expr* seq = nullptr;
+        Expr* seq = t == "cpuid" ? operand_effects({"rax", "rcx"})
+                                 : t == "xgetbv" ? operand_effects({"rcx"}) : operand_effects({});
         auto input = [&](StringView reg) {
             Var* v = new_temp(long_type, loc);
             Expr* x = in_value(reg);
