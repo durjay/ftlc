@@ -40,6 +40,13 @@ static uint32_t by_named_asm(uint32_t c, uint64_t v) {
     __asm__("crc32cx %w[Out], %w[in], %x[v]" : [Out] "=r"(r) : [in] "r"(c), [v] "r"(v));
     return r;
 }
+static uint32_t by_matching_asm(uint32_t c, uint64_t v) {
+    __asm__("crc32cx %w0, %w0, %x1" : "=r"(c) : "r"(v), "0"(c));
+    __asm__("crc32cb %w[c], %w[c], %w2" : [c] "=r"(c) : "[c]"(c), "r"((unsigned char)v));
+    return c;
+}
+static int calls;
+static uint32_t once(uint32_t v) { return ++calls, v; }
 // Behind a check for CPUs without the instruction, which must stay in front of it.
 __attribute__((noinline)) static uint32_t guarded(uint32_t a, uint32_t b, int n, int has) {
     uint32_t s = 0;
@@ -63,6 +70,7 @@ int main(void) {
         CHECK(__crc32cw(c, (uint32_t)v) == slow(c, v, 4, 0x82f63b78));
         CHECK(__crc32cd(c, v) == slow(c, v, 8, 0x82f63b78));
         CHECK(by_asm(c, v) == __crc32b(__crc32d(c, v), (uint8_t)v) && by_named_asm(c, v) == __crc32cd(c, v));
+        CHECK(by_matching_asm(c, v) == __crc32cb(__crc32cd(c, v), (uint8_t)v));
         CHECK(no_header(c, v) == __crc32cd(c, v));
         uint64_t bits = 0;
         for (int k = 0; k < 64; ++k) bits |= (v >> k & 1) << (63 - k);
@@ -76,6 +84,16 @@ int main(void) {
     CHECK(__crc32cb(0, 0) == 0 && __crc32cd(0, 0) == 0);
     CHECK(__clz(0) == 32 && __clzll(0) == 64 && __clz(1) == 31 && __cls(0) == 31 && __clsll(-1) == 63);
     CHECK(__rev(0x01020304) == 0x04030201 && __rev16(0x01020304) == 0x02010403 && __revsh(0x0180) == (int16_t)0x8001);
+    uint32_t r;
+    __asm__("crc32cw %w0, %w1, %w1" : "=r"(r) : "r"(once(c)));
+    CHECK(calls == 1 && r == __crc32cw(c, c));
+    __asm__("crc32cw %w0, %w0, %w0" : "=r"(r) : "0"(once(c)), "r"(once(1)));
+    CHECK(calls == 3 && r == __crc32cw(c, c));
+    struct { uint32_t a : 9, b : 7; uint32_t next; } s = {1, 2, 3};
+    __asm__("crc32w %w0, %w0, %w1" : "+r"(s.b) : "r"(9u));
+    CHECK(s.a == 1 && s.b == (__crc32w(2, 9) & 127) && s.next == 3);
+    __asm__("crc32w %w[r], %w[c], %w[C]" : [r] "=r"(r) : [c] "r"(1u), [C] "r"(2u));
+    CHECK(r == __crc32w(1, 2));
     CHECK(guarded(c, 5, 3, 0) == 0 && guarded(c, 5, 3, 1) == 3 * __crc32w(c, 5));
     CHECK(__arm_rsr64("cntfrq_el0") != 0);
     uint32_t lock = 7;

@@ -14,7 +14,8 @@ Experimental: a cross compiler, and a compiler that runs on arm64 Linux itself.
   timer and identification registers (`mrs %0, cntvct_el0` ...), `mrs`/`msr` of `fpcr` and `fpsr`, and one `crc32`
   instruction per statement; no x86 intrinsics.
 - `<arm_acle.h>` has the CRC32 instructions, barriers, hints and bit operations. `__ARM_FEATURE_CRC32` is defined with
-  `-march=armv8.1-a` (or newer, or `+crc`); without it, check `HWCAP_CRC32` before using them.
+  `-march=armv8.1-a` (or newer, or `+crc`) and with `-mcpu=` and a Cortex-A or Neoverse name; without it, check
+  `HWCAP_CRC32` before using them.
 - `-g` writes the symbol table and the types, but no function or line information yet.
 - Optimized code keeps no frame-pointer chain, as on x86-64: `-fno-omit-frame-pointer`, `-g` and `-O0` keep one (x29), for
   profilers and debuggers that walk it.

@@ -570,7 +570,9 @@ String target_topic() {
         "-fx87-long-double\tlong double is the x87 80-bit type\n",
         "-march=<cpu>\tthe code is for ARMv8.0 and uses LSE atomics where the CPU\n"
         "\thas them; armv8.1-a or newer, or +lse: LSE only;\n"
-        "\tarmv8.1-a or newer, or +crc: defines __ARM_FEATURE_CRC32\n",
+        "\tarmv8.1-a or newer, or +crc: defines __ARM_FEATURE_CRC32\n"
+        "-mcpu=<cpu>\tlike +crc for Cortex-A, Cortex-X, Neoverse, Apple M, Ampere\n"
+        "\tand ThunderX CPUs\n",
         String("-mexec-model=reactor\tbuild a module without main: the host calls\n"
                "\t_initialize, then the exports\n"
                "-Wl,--max-memory=<bytes>\tthe most memory the module may grow to\n"
@@ -977,7 +979,7 @@ String macros_of_standard(i64 cxx_year) {
 Options parse_args(int argc, char** argv) {
     Options o;
     IsaState isa;
-    bool crc = Ftl::target_os_macos;
+    bool march = false, crc = Ftl::target_os_macos;
     if (argc < 2) help();
 #if FTLC_CUDA
     CudaOptions cuda;
@@ -1442,9 +1444,16 @@ Options parse_args(int argc, char** argv) {
             bool lse = a.contains("+lse") || v81;
             if (arch || a.contains("+nolse")) Ftl::a64_lse = Ftl::target_os_macos;
             Ftl::a64_lse |= lse && !a.contains("+nolse");
-            usize on = a.rfind("+crc"), off = a.rfind("+nocrc");
-            if (off != String::npos && (on == String::npos || on < off)) crc = false;
-            else if (arch || on != String::npos) crc = Ftl::target_os_macos || v81 || on != String::npos;
+            if (arch || (a.starts_with("-mcpu=") && !march)) { // -march= wins over -mcpu=, as with GCC and Clang
+                String lower(a);
+                Ftl::ascii_lower(lower);
+                usize on = lower.rfind("+crc"), off = lower.rfind("+nocrc");
+                crc = Ftl::target_os_macos || v81 || on != String::npos;
+                for (StringView cpu : {"cortex-a", "cortex-x", "neoverse-", "apple-m", "ampere1", "thunderx"})
+                    crc |= !arch && StringView(lower).substr(6).starts_with(cpu);
+                if (off != String::npos && (on == String::npos || on < off)) crc = false;
+            }
+            march |= arch;
         }
         else if (a.starts_with("-mprefer-vector-width="))
             o.zmm = a == "-mprefer-vector-width=512";

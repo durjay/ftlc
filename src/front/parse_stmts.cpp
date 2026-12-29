@@ -338,6 +338,8 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
         }
     }
     while (!t.empty() && t.back() == ' ') t.pop_back();
+    if constexpr (arch_info.arch == Arch::A64)
+        if (Stmt* s = a64_crc_asm(t, outs, ins, clobbers, loc)) return s;
     ascii_lower(t);
     bool known = target_is_x64 || t.empty();
     if constexpr (arch_info.arch == Arch::A64)
