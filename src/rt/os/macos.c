@@ -694,8 +694,22 @@ long __FTL_NR_recvfrom(long fd, long p, long n, long flags, long a, long an) {
   if (r >= 0) __ftl_mac_addr_out(b, k, a, an);
   return r;
 }
+// struct group_req and struct group_source_req: macOS has no padding after the index, and its own family in addresses.
+__attribute__((noinline, cold)) static long __ftl_mac_group(const unsigned* v, long* n, long size, unsigned* b) {
+  if (*n < size) return *n = 0;
+  *n = size -= 4;
+  if (!v) return 0;
+  b[0] = v[0];
+  for (long i = 1; i < size / 4; i++) {
+    b[i] = v[i + 1];
+    if (i % 32 == 1) b[i] = (b[i] & 0xffff0000) | ((b[i] & 0xffff) == 2 ? 0x0210 : (b[i] & 0xffff) == 10 ? 0x1e1c : 0xff1c);
+  }
+  return (long)b;
+}
 long __FTL_NR_setsockopt(long fd, long level, long name, long v, long n, long) {
   int o = __ftl_mac_opt(level, name);
+  unsigned b[65];
+  if (name >= 42 && name <= 47 && (level == 0 || level == 41)) v = __ftl_mac_group((const unsigned*)v, &n, o <= 81 ? 136 : 264, b);
   return o < 0 ? -92 : __ftl_mac_ret(__darwin_setsockopt((int)fd, level == 1 ? 0xffff : (int)level, o, (void*)v, (unsigned)n));
 }
 long __FTL_NR_getsockopt(long fd, long level, long name, long v, long n, long) {

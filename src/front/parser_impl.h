@@ -673,6 +673,7 @@ class Parser : TokenCursor, ParseState, SoftState {
             toks_.push_back(past_end);
         }
         if (!cxx || unit_langs_) c_names();
+        if (user_start_) hide_library_tags();
         for (i32& o : hook_off_) o = -1;
         auto_ret_ = arena().make<Type>();
         auto_ret_->kind = TypeKind::Void;
@@ -3055,6 +3056,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     const Vec<u8>* tu_foreign_lines_ = parse_setup.foreign_lines;
     const Vec<u8>* unit_langs_ = parse_setup.unit_langs;
     Vec<usize> unit_starts_;
+    void hide_library_tags();
     void c_names();
     usize user_end_ = 0;
     bool lib_cxx_ = false, units_started_ = false;

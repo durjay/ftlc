@@ -1916,6 +1916,35 @@ void Parser::unit_header_statics() {
             if (auto it = copies.find(r.target); it != copies.end()) r.target = it->second;
 }
 
+// If the program defines a type of its own with one of these names, the library's structure would take its place in
+// earlier mentions of the name and in definitions inside another structure.
+void Parser::hide_library_tags() {
+    static constexpr StringView tags[] = {"ip_mreqn", "ip_mreq_source", "group_req", "group_source_req"};
+    auto ident = [&](usize i, u32 sym) { return toks_[i].kind == Tok::Ident && toks_[i].sym == sym; };
+    u32 hidden = 0;
+    for (usize i = user_start_ + 1; i < prog_end_; ++i) {
+        if (toks_[i].kind != Tok::Ident
+            || (toks_[i + 1].kind != Tok::LBrace && toks_[i + 1].kind != Tok::Colon && !ident(i + 1, S_final)))
+            continue;
+        usize tag = std::ranges::find(tags, interner().name(toks_[i].sym)) - tags;
+        if (tag == std::size(tags) || hidden >> tag & 1) continue;
+        usize k = i - 1;  // the keyword, before any attributes
+        auto attribute = [&] { return toks_[k].kind == Tok::Ident && interner().name(toks_[k].sym).starts_with("__ftl_"); };
+        while (k > user_start_ && (toks_[k].kind == Tok::RParen || attribute())) {
+            int depth = 0;
+            do depth += (toks_[k].kind == Tok::RParen) - (toks_[k].kind == Tok::LParen);
+            while (depth && --k > user_start_);
+            k -= toks_[k].kind == Tok::LParen ? 2 : 1;
+        }
+        Tok key = toks_[k].kind;
+        if (key != Tok::KwStruct && key != Tok::KwClass && key != Tok::KwEnum && !ident(k, S_union)) continue;
+        hidden |= 1u << tag;
+        u32 sym = toks_[i].sym, to = interner().intern(String(tags[tag]) + " (library)");
+        for (usize l = 0; l < user_start_; ++l)
+            if (toks_[l].kind == Tok::Ident && toks_[l].sym == sym) toks_[l].sym = to;
+    }
+}
+
 void Parser::c_names() {
     auto included = [&](const char* h) { return contains(lx_.includes, h); };
     bool c17 = c_before_c23, stdbool = included("stdbool.h");

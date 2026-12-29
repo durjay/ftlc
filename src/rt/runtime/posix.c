@@ -577,6 +577,16 @@ struct in6_addr {
   union { unsigned char s6_addr[16]; unsigned short s6_addr16[8]; unsigned int s6_addr32[4]; };
 };
 struct ipv6_mreq { struct in6_addr ipv6mr_multiaddr; unsigned int ipv6mr_interface; };
+struct ip_mreqn { struct in_addr imr_multiaddr; struct in_addr imr_address; int imr_ifindex; };
+#if defined(__APPLE__)
+struct ip_mreq_source { struct in_addr imr_multiaddr; struct in_addr imr_sourceaddr; struct in_addr imr_interface; };
+#else
+struct ip_mreq_source { struct in_addr imr_multiaddr; struct in_addr imr_interface; struct in_addr imr_sourceaddr; };
+#endif
+struct group_req { unsigned int gr_interface; struct sockaddr_storage gr_group; };
+struct group_source_req {
+  unsigned int gsr_interface; struct sockaddr_storage gsr_group; struct sockaddr_storage gsr_source;
+};
 const struct in6_addr in6addr_any = {{0}};
 const struct in6_addr in6addr_loopback = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
 int IN6_IS_ADDR_UNSPECIFIED(const struct in6_addr* a) { static const unsigned char z[16]; return !memcmp(a, z, 16); }
