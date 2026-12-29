@@ -547,6 +547,7 @@ Expr* Parser::conditional_parse(Expr* c) {
     if (!accept(Tok::Question)) return c;
     usize t0 = temps_.size();
     Expr* a;
+    Type* promoted = is(Tok::Colon) && c->ty->is_integer() ? operand_type(c) : nullptr;
     if (is(Tok::Colon)) a = omitted_middle_arm(c);
     else {
         int known = bounds_cond(c);
@@ -561,6 +562,7 @@ Expr* Parser::conditional_parse(Expr* c) {
     bounds_quiet_ += known_b == 1;
     Expr* b = assignment();
     bounds_quiet_ -= known_b == 1;
+    if (promoted && !same_type(promoted, operand_type(a)) && !(cxx() && same_type(a->ty, b->ty))) a = cast(a, promoted);
     return finish_cond(c, a, b, {q0, a1, pos_, t0, t1, is_assign_or_incdec(peek(is(Tok::RParen) ? 1 : 0).kind)});
 }
 
@@ -926,8 +928,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
     } else if (int ka = cxx() ? ordering_kind(a->ty) : -1, kb = ka >= 0 ? ordering_kind(b->ty) : -1; kb >= 0 && ka != kb)
         t = ka > kb ? a->ty : b->ty;
     else if (a->ty->is_arith() && b->ty->is_arith())
-        t = cxx() ? (same_type(a->ty, b->ty) ? a->ty : arith_conv(a->ty, b->ty))
-                  : arith_conv(operand_type(a), operand_type(b));
+        t = cxx() && same_type(a->ty, b->ty) ? a->ty : arith_conv(operand_type(a), operand_type(b));
     else if (cxx() && (a->ty->mem_of || b->ty->mem_of) && Types::unqual((a->ty->mem_of ? b : a)->ty) == nullptr_type)
         t = a->ty->mem_of ? a->ty : b->ty;
     else if (cxx() && Types::unqual(b->ty) == nullptr_type && a->ty->is_ptr())
