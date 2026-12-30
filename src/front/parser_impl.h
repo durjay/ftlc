@@ -410,6 +410,7 @@ enum class EntryKind : u8 { Var, Func, Type, EnumConst, Template, Namespace };
 enum class InitKind : u8 { Direct, Copy, List, CopyList };
 struct CopyPart {
     bool subobject = false, member = false, src_const = false;
+    Type* holder = nullptr;
 };
 
 struct Entry {
@@ -1599,6 +1600,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* last_ctor_ = nullptr;
     void add_friend(StructDef* sd, u32 name);
     void add_friend_class(Type* cls, usize from, usize to);
+    void add_friend_spec(Type* cls, u32 pn, usize from, bool spec);
     struct FriendSpecs {
         Vec<usize> at;
         u32 name;
@@ -1606,7 +1608,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         Type* cls;
     };
     UnorderedMap<StructDef*, Vec<FriendSpecs>> friend_specs_;
-    bool friend_spec_ok(StructDef* sd, Type* c);
+    bool friend_spec_ok(StructDef* sd, const StructDef* c);
     u32 plain_name(u32 sym);
     u32 plain_name_of(u32 sym);
     Vec<u32> plain_names_;
@@ -6672,7 +6674,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool default_ctor_deleted_by_parts(Type* t);
     bool default_ctor_inaccessible(const StructDef* sd, StructDef* e, bool base);
     bool implicit_default_ctor_deleted(Type* t);
-    Func* check_assign_choice(Type* cls, Func* f, Expr* dst, SrcLoc loc, Expr* src = nullptr);
+    Func* check_assign_choice(Type* cls, Func* f, Expr* dst, SrcLoc loc, Expr* src = nullptr, Type* holder = nullptr);
     usize closer(usize k) const { return bracket_close(toks_.data(), toks_.size(), k); }
 #if FTLC_CUDA
     usize past_group(usize k) const {
@@ -6886,7 +6888,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* array_helper(Type* cls, bool destroy, bool fwd = false);
     Expr* array_helper_call(Expr* arr, bool destroy_it, SrcLoc loc);
     Expr* default_construct_elements(Expr* arr, bool track, SrcLoc loc);
-    Func* copy_array_helper(Type* cls, bool construct, bool move, bool src_const);
+    Type* copy_holder_ = nullptr;
+    Func* copy_array_helper(Type* cls, bool construct, bool move, bool src_const, Type* holder = nullptr);
     Func* compare_array_helper(Type* et);
     Func* three_way_array_helper(Type* et, int* category);
     UnorderedMap<Func*, int> three_way_cats_;

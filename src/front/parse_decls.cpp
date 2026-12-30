@@ -10409,14 +10409,14 @@ Func* Parser::array_helper(Type* cls, bool destroy_it, bool fwd) {
     return h.f;
 }
 
-Func* Parser::copy_array_helper(Type* cls, bool construct, bool move, bool src_const) {
+Func* Parser::copy_array_helper(Type* cls, bool construct, bool move, bool src_const, Type* holder) {
 #if FTLC_CUDA
     String n = (cls->is_class() ? type_key(cls) : "__ftl_arr<" + type_key(cls) + ">")
 #else
     String n = type_key(cls)
 #endif
         + (construct ? (move ? "::__move_array" : "::__copy_array") : (move ? "::__move_assign_array" : "::__assign_array"))
-        + (src_const ? "_c" : "");
+        + (src_const ? "_c" : "") + (holder ? "_in_" + type_key(holder) : "");
     Type* st = src_const ? Types::qual(cls, Type::cv_const) : cls;
     HelperFn h(*this, n, void_type, {ptr(cls), ptr(st), long_type}, {"d", "s", "n"});
     if (!h.made) return h.f;
@@ -10434,10 +10434,10 @@ Func* Parser::copy_array_helper(Type* cls, bool construct, bool move, bool src_c
     Expr* se = index(var_ref(sv, loc), var_ref(i, loc), loc);
     se->xvalue = move;
 #if FTLC_CUDA
-    Expr* element = cls->is_class() ? copy_into(de, se, loc, construct) : copy_owning(de, se, loc, construct);
+    Expr* element = cls->is_class() ? copy_into(de, se, loc, construct, InitKind::Direct, CopyPart{.holder = holder}) : copy_owning(de, se, loc, construct);
     loop->body = expr_stmt(with_temps(tm, cast(element, void_type)), loc);
 #else
-    loop->body = expr_stmt(with_temps(tm, cast(copy_into(de, se, loc, construct), void_type)), loc);
+    loop->body = expr_stmt(with_temps(tm, cast(copy_into(de, se, loc, construct, InitKind::Direct, CopyPart{.holder = holder}), void_type)), loc);
 #endif
     live_.resize(mark);
     h.f->body = block_of({loop}, loc);

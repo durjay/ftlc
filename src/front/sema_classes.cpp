@@ -1535,20 +1535,23 @@ void Parser::add_friend_class(Type* cls, usize from, usize to) {
         return;
     }
     add_friend(sd, name);
-    u32 pn = plain_name(name);
-    auto& specs = friend_specs_[sd];
     bool spec = at + 1 < to && toks_[at + 1].kind == Tok::Lt && !(from > 0 && toks_[from - 1].kind == Tok::Gt);
+    add_friend_spec(cls, plain_name(name), from, spec);
+}
+
+void Parser::add_friend_spec(Type* cls, u32 pn, usize from, bool spec) {
+    auto& specs = friend_specs_[cls->sd];
     auto it = find_if(specs, [&](const FriendSpecs& f) { return f.name == pn; });
     if (it == specs.end()) specs.push_back({{}, pn, !spec, cls}), it = specs.end() - 1;
     if (spec) it->at.push_back(from);
     else it->any = true;
 }
 
-bool Parser::friend_spec_ok(StructDef* sd, Type* c) {
+bool Parser::friend_spec_ok(StructDef* sd, const StructDef* c) {
     auto fs = friend_specs_.find(sd);
-    if (fs == friend_specs_.end() || !c->sd->tmpl || sd->tmpl) return true;
+    if (fs == friend_specs_.end() || !c->tmpl || sd->tmpl) return true;
     for (const FriendSpecs& f : fs->second) {
-        if (f.name != plain_name(c->sd->name)) continue;
+        if (f.name != plain_name(c->name)) continue;
         if (f.any) return true;
         for (usize from : f.at) {
             SavedState st = save();
@@ -1562,7 +1565,7 @@ bool Parser::friend_spec_ok(StructDef* sd, Type* c) {
             softly([&] { return (t = type_name()) != nullptr; });
             pop_scope();
             restore(st);
-            if (!t || (t->is_struct() && t->sd == c->sd)) return true;
+            if (!t || (t->is_struct() && t->sd == c)) return true;
         }
         return false;
     }
@@ -1692,7 +1695,7 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
         if (it != befrienders_.end())
             for (StructDef* d : it->second)
                 if (!cls) out.push_back(d);
-                else if (friend_spec_ok(d, cls)) add(d);
+                else if (friend_spec_ok(d, cls->sd)) add(d);
     };
     bool own = !default_arg_fn_;
     Type *cur = cur_class_, *body = body_class_, *fr = friend_class_;
@@ -1700,7 +1703,7 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
     else if (ctx && ctx == trait_fn_)
         ctx = probe_ctx_.fn, cur = probe_ctx_.cur, body = probe_ctx_.body, fr = probe_ctx_.fr;
     if (ctx && ctx == requires_fn_) ctx = requires_ctx_;
-    for (Type* c : {own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of() : nullptr,
+    for (Type* c : {copy_holder_, own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of() : nullptr,
                     own ? fr : nullptr})
         for (; c && c->is_struct() && c->sd; c = c->sd->outer) {
             add(c->sd);
@@ -3520,7 +3523,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     qualified &= peek(j).kind == Tok::ColonColon || (peek(j).kind == Tok::Ident && peek(j + 1).kind != Tok::Ident);
                 if (ft && ft->is_class()) {
                     add_friend(sd, ft->sd->name);
-                    if (ft->sd->tmpl) add_friend(sd, ft->sd->tmpl->name);
+                    if (ft->sd->tmpl) add_friend(sd, ft->sd->tmpl->name), add_friend_spec(st, plain_name(ft->sd->name), pos_, true);
                 } else if (qualified && peek(k - 1).kind == Tok::Ident) {
                     add_friend_class(st, pos_, pos_ + k);
                 } else {
@@ -7274,7 +7277,10 @@ Expr* Parser::copy_array(Expr* dst, Expr* src, SrcLoc loc, bool construct, bool 
         seq = comma(seq, bin(ExprKind::Assign, at, dst, mk(ExprKind::InitList, at, loc)));
     if (cxx() && et->is_class() && at->count > 8) {
         bool c = part.src_const && !xv;
-        Func* h = copy_array_helper(et, construct, xv, c);
+        bool hidden = part.holder && any_of(et->sd->methods, [&](Func* m) {
+            return m->access && special_member_kind(et->sd, m) != SpecialMember::None;
+        });
+        Func* h = copy_array_helper(et, construct, xv, c, hidden ? part.holder : nullptr);
         Expr* d = un(ExprKind::Cast, ptr(et), addr_of(dst));
         Expr* s = un(ExprKind::Cast, ptr(c ? Types::qual(et, Type::cv_const) : et), addr_of(src));
         return comma(seq, call(h, {d, s, int_lit(at->count, long_type)}, loc));
@@ -7357,7 +7363,8 @@ bool Parser::deleted_copy_member(StructDef* sd, bool construct, bool move) {
 bool Parser::special_part_hidden(StructDef* sd, Type* t, bool construct, bool mv, u8 min_access) {
     t = t->elem();
     if (!t->is_struct() || !t->sd || !t->sd->user_class) return false;
-    if (auto it = befrienders_.find(plain_name(sd->name)); it != befrienders_.end() && std::ranges::contains(it->second, t->sd))
+    if (auto it = befrienders_.find(plain_name(sd->name)); it != befrienders_.end() && std::ranges::contains(it->second, t->sd)
+        && (t->sd->friends_unknown || friend_spec_ok(t->sd, sd)))
         return false;
     SpecialMember k = construct ? (mv ? SpecialMember::MoveCtor : SpecialMember::CopyCtor)
                                 : (mv ? SpecialMember::MoveAssign : SpecialMember::CopyAssign);
@@ -7510,7 +7517,7 @@ bool Parser::special_deleted_uncached(StructDef* m, bool construct, bool move) {
     return implicit_special_deleted(m, construct, move);
 }
 
-Func* Parser::check_assign_choice(Type* cls, Func* f, Expr* dst, SrcLoc loc, Expr* src) {
+Func* Parser::check_assign_choice(Type* cls, Func* f, Expr* dst, SrcLoc loc, Expr* src, Type* holder) {
     bool xv = src && (src->xvalue || comma_last(src)->xvalue);
     if (src && f->cls && f->cls->is_struct() && f->cls->sd == cls->sd && !in_runtime()
         && src->ty->is_struct() && src->ty->sd == cls->sd && special_member_kind(cls->sd, f) != SpecialMember::None
@@ -7530,7 +7537,10 @@ Func* Parser::check_assign_choice(Type* cls, Func* f, Expr* dst, SrcLoc loc, Exp
         Vec<Expr*> a{dst, src};
         if (Func* g = pick_overload(rest, a, loc, nullptr, 0)) f = g;
     }
-    if (f->cls && f->cls->is_struct() && f->cls->sd == cls->sd) check_func_access(cls, f, loc);
+    if (f->cls && f->cls->is_struct() && f->cls->sd == cls->sd) {
+        Override in_holder(copy_holder_, holder);
+        check_func_access(cls, f, loc);
+    }
     if (f->ref_qual == 1 && !f->const_method && cxx() && cls->sd->user_class && (dst->xvalue || is_rvalue(dst))) {
         if (sfinae_fails()) return f;
         fatal(loc, "cannot call '&'-qualified member function 'operator=' on an rvalue '{}'",
@@ -7722,7 +7732,10 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             if (Func* f = pick_overload(ctors, a, loc, nullptr, 0)) {
                 if (f->req_pos && !f->runtime && cxx() && !in_runtime())
                     pick_overload(ctors, a, loc, "constructor", cls->sd->name);
-                if (f->access && !part.subobject && !part.member && f->cls->sd == cls->sd) check_func_access(cls, f, loc);
+                if (f->access && !part.subobject && !part.member && f->cls->sd == cls->sd) {
+                    Override in_holder(copy_holder_, part.holder);
+                    check_func_access(cls, f, loc);
+                }
                 Expr* c = ctor_into(f, a, loc);
                 return part.subobject ? as_subobject(cls, c) : c;
             }
@@ -7757,7 +7770,7 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             if (has_member_templates(cls)) add_member_templates(cls, S_assign, a, ops, true);
             if (part.subobject || part.member) ops = ref_qual_viable(ops, dst, nullptr);
             if (Func* f = pick_overload(ops, a, loc, nullptr, 0)) {
-                if (!part.subobject) f = check_assign_choice(cls, f, dst, loc, src);
+                if (!part.subobject) f = check_assign_choice(cls, f, dst, loc, src, part.holder);
                 if (!f->default_assign || (!f->defaulted && f != fn_)) return call_func(f, a, loc);
                 as_copy = special_member_kind(cls->sd, f) == SpecialMember::CopyAssign;
             }
@@ -7841,7 +7854,7 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             seq = comma(seq, part_done(tm, copy_into(d, v, loc, construct, InitKind::Direct, base_part)));
         }
     if (construct) seq = comma(seq, store_class_id(cls, dst));
-    CopyPart member_part{false, true, src_const};
+    CopyPart member_part{false, true, src_const, cls};
     const ThinVec<Field>& fields = cls->sd->fields;
     auto unsigned_of = [](u32 size) {
         return size == 1 ? uchar_type : size == 2 ? ushort_type : size == 4 ? uint_type : ulong_type;
