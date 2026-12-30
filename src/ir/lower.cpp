@@ -3533,10 +3533,7 @@ class Lowerer {
                     for (usize i = first; i < args.size(); ++i) early[i] = value(args[i]);
                     for (usize i = 0; i < first; ++i) early[i] = value(args[i]);
 #endif
-                } else if ((e->fn->hidden && args.size() == e->fn->hidden + 1u && e->fn->method && !e->op_by_name
-                            && is_assign_op(interner().name(e->fn->method)))
-                           || (!e->fn->method && args.size() == e->fn->hidden + 2u
-                               && is_assign_op(operator_name(interner().name(e->fn->name))))) {
+                } else if (is_assign_call(e)) {
                     early.assign(args.size(), nullptr);
                     early.back() = value(args.back());
                     for (usize i = 0; i + 1 < args.size(); ++i) early[i] = value(args[i]);
@@ -3683,27 +3680,10 @@ class Lowerer {
         fatal(e->loc, "internal: unhandled expression");
     }
 
-    static StringView operator_name(StringView n) {
-        usize p = n.rfind("operator");
-        if (p == StringView::npos) return n;
-        n = n.substr(p);
-        if (n.ends_with('>'))
-            for (usize i = n.size(), depth = 0; i-- > 9;) {
-                if (n[i] == '>') depth++;
-                else if (n[i] == '<' && --depth == 0) return n.substr(0, i);
-            }
-        return n;
-    }
     static bool is_left_first_op(StringView n) {
         if (!n.starts_with("operator")) return false;
         StringView op = n.substr(8);
         return op == "<<" || op == ">>" || op == "," || op == "&&" || op == "||" || op == "->*";
-    }
-    static bool is_assign_op(StringView n) {
-        if (!n.starts_with("operator") || n.size() < 9 || n.back() != '=') return false;
-        StringView op = n.substr(8);
-        return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "&="
-            || op == "|=" || op == "^=" || op == "<<=" || op == ">>=";
     }
     static bool loads_memory(const Expr* e) {
         if (!e) return false;

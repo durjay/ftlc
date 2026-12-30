@@ -2481,6 +2481,10 @@ struct ConstEval {
         return f->constexpr_kind == 1 && !f->cls && f->runtime == false
             && (interner().name(f->name) == "operator new" || interner().name(f->name) == "operator delete");
     }
+    bool value_first(const Expr* e) const {
+        const Expr* l = e->cargs()[e->cargs().size() - 2];
+        return !(l->kind == ExprKind::AddrOf && l->a->kind == ExprKind::Var) && !(cur_fn && cur_fn->runtime) && is_assign_call(e);
+    }
     i64 call(Expr* e) {
         Func* f = e->fn;
         if (!f || !cxx) return fail(), 0;
@@ -2495,7 +2499,14 @@ struct ConstEval {
         }
         const Vec<Expr*>& args = e->cargs();
         usize na = args.size(), base = argstack.size();
-        for (usize i = 0; i < na; ++i) {
+        bool last_first = na >= 2 && value_first(e);
+        if (last_first) [[unlikely]] {
+            argstack.resize(base + na);
+            i64 v = eval(args[na - 1]);
+            argstack[base + na - 1] = v;
+            for (usize i = 0; i + 1 < na; ++i) v = eval(args[i]), argstack[base + i] = v;
+        }
+        for (usize i = last_first ? na : 0; i < na; ++i) {
             bool va_tail = f->va && i + 1 == na && ok, sv_hard = hard;
             long sv_steps = steps;
             i64 v = eval(args[i]);

@@ -875,4 +875,31 @@ bool points_to_vol(const Expr* p);
 bool trivially_copyable(Type* t);
 bool scalar_temporaries_only(const Expr* e);
 
+inline StringView operator_name(StringView n) {
+    usize p = n.rfind("operator");
+    if (p == StringView::npos) return n;
+    n = n.substr(p);
+    if (n.ends_with('>'))
+        for (usize i = n.size(), depth = 0; i-- > 9;) {
+            if (n[i] == '>') depth++;
+            else if (n[i] == '<' && --depth == 0) return n.substr(0, i);
+        }
+    return n;
+}
+inline bool is_assign_op(StringView n) {
+    if (!n.starts_with("operator") || n.size() < 9 || n.back() != '=') return false;
+    StringView op = n.substr(8);
+    return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "&="
+        || op == "|=" || op == "^=" || op == "<<=" || op == ">>=";
+}
+// An assignment operator called as an operator: its right operand is evaluated first.
+inline bool is_assign_call(const Expr* e) {
+    const Func* f = e->fn;
+    usize n = e->cargs().size();
+    if (f->method && !f->xobj)
+        return f->hidden && n == f->hidden + 1u && !e->op_by_name && is_assign_op(interner().name(f->method));
+    if (f->method) return n == f->hidden + 2u && !e->op_by_name && is_assign_op(interner().name(f->method));
+    return n == f->hidden + 2u && is_assign_op(operator_name(interner().name(f->name)));
+}
+
 }

@@ -303,7 +303,10 @@ Expr* Parser::assignment() {
     if (cxx() && op == ExprKind::Add && is(Tok::LBrace)
         && l->ty->is_string()) {
         Expr* list = initializer();
-        if (any_of(list->args(), [](Expr* a) { return !a->ty->is_arith() && !a->ty->is_enum; }))
+        bool one = list->args().size() == 1 && (l->kind == ExprKind::Var || !has_effects(list));
+        if (any_of(list->args(), [one](Expr* a) {
+                return (!a->ty->is_arith() && !a->ty->is_enum) || !(one || a->kind == ExprKind::Int || a->kind == ExprKind::Var);
+            }))
             return string_append(l, string_from_list(list, loc, false), loc);
         Expr* pre;
         l = once_lvalue(l, &pre);

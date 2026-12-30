@@ -234,6 +234,21 @@ Expr* Parser::string_from_list(Expr* list, SrcLoc loc, bool direct) {
         Expr* add = string_append(var_ref(tmp, loc), cast(a, char_type), loc);
         seq = comma(seq, add);
     }
+    if (has_exc_ && fn_ && list->args().size() > 1 && has_effects(list)) {
+        // The string is filled while the list is evaluated: free it when an element throws.
+        Vec<Expr*> calls;
+        calls_in(list, calls);
+        Expr* drop = calls.empty() ? nullptr : destroy_any(var_ref(tmp, loc));
+        for (Expr* c : calls) {
+            auto it = find_if(exc_calls_, [c](const ExcCall& r) { return r.call == c; });
+            if (it != exc_calls_.end()) {
+                it->inner = comma(drop, it->inner);
+                continue;
+            }
+            note_exc_first();
+            exc_calls_.push_back({c, fn_, 0, drop});
+        }
+    }
     return comma(seq, var_ref(tmp, loc));
 }
 
@@ -299,7 +314,7 @@ Expr* Parser::object_rhs_first(Expr* l, Expr*& r) {
         && !base->a->var->addr_taken)
         base = base->a;
     if (!cxx() || !fn_ || in_runtime() || unevaluated() || base->kind == ExprKind::Var) return nullptr;
-    if (r->kind == ExprKind::InitList && l->ty->is_vector() && has_effects(r)) {
+    if (r->kind == ExprKind::InitList && (l->ty->is_vector() || l->ty->is_string()) && has_effects(r)) {
         Var* t = owned_temp(Types::unqual(l->ty), r->loc);
         Expr* first = assign(var_ref(t, r->loc), r);
         r = var_ref(t, r->loc);

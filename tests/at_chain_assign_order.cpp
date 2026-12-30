@@ -88,6 +88,26 @@ struct Sides {
     Sides(const Sides&) = default;
 };
 
+struct Number {
+    int n = 0;
+    constexpr Number(int n = 0) : n(n) {}
+    constexpr Number(const Number& o) : n(o.n) {}
+    constexpr Number& operator=(const Number& o) { return n = o.n, *this; }
+    constexpr Number& operator+=(const Number& o) { return n += o.n, *this; }
+};
+
+constexpr int constant() {
+    std::vector<std::vector<Number>> v(2, std::vector<Number>(2));
+    int i = 0;
+    auto next = [&](int n) { return i = 1, Number(n); };
+    v[i][i] = next(3);
+    i = 0, v.at(i).at(0) = next(4);
+    i = 0, v[i][0] += next(5);
+    i = 0, std::tie(v[i][i].n) = std::make_tuple(next(7).n);
+    return v[0][0].n * 1000 + v[0][1].n * 100 + v[1][0].n * 10 + v[1][1].n;
+}
+static_assert(constant() == 97);
+
 int main() {
     if (!chains<Item>(3, [](const Item& x) { return x.n == 3; })) return 1;
     if (!chains<Own>(3, [](const Own& x) { return x.n == 3; })) return 2;
@@ -142,6 +162,28 @@ int main() {
     if (sq[1][0].n != 7 || sq[0][0].n) return 27;
     k = 0, sq[k][k] = other = (k = 1, Item(9));
     if (sq[1][1].n != 9 || sq[0][0].n || sq[0][1].n) return 28;
+
+    if (constant() != 97) return 29;
+    Rows<std::string> w(2, std::vector<std::string>(2));
+    auto letter = [](char c) { return k = 1, c; };
+    k = 0, w.at(k).front() = {letter('a')};
+    k = 0, w.at(k).back() += {letter('b')};
+    if (w[1][0] != "a" || w[1][1] != "b" || !w[0][0].empty() || !w[0][1].empty()) return 30;
+
+    // The whole list is evaluated before the string changes, also when an element throws.
+    std::string text = "pq";
+    text += {'z', text.back()};
+    if (text != "pqzq") return 31;
+    auto fail = [](bool f) { return f ? throw 1 : 'y'; };
+    for (int i = 0; i < 3; ++i) {
+        std::string one = "o", two = "t";
+        try {
+            one += {letter('x'), fail(i == 0)};
+            two = {letter('x'), fail(i == 1)};
+        } catch (int) {
+        }
+        if (one != (i == 0 ? "o" : "oxy") || two != (i == 2 ? "xy" : "t")) return 32;
+    }
 
     // A temporary or moved object on the left stays one.
     i = 0;
