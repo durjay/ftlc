@@ -2232,6 +2232,7 @@ Expr* Parser::call_member_template(const Vec<TemplateDef*>& tds, const Vec<TArg>
     Vec<Expr*> a = args;
     Func* f = member_template_for(tds, obj ? a : args, bound, obj, loc);
     if (!f) fatal(loc, obj ? "no matching member template" : "no matching static member template");
+    object_used(f, obj, loc);
     if (obj) args.insert(args.begin(), obj);
     return call_func(f, std::move(args), loc, obj != nullptr);
 }
@@ -3159,8 +3160,8 @@ Expr* Parser::pointee_obj(Type* t, Expr* p) {
     return un(ExprKind::Deref, Types::qual(t, cv), p);
 }
 
-Expr* Parser::this_base_obj(Type* base, SrcLoc loc) {
-    Expr* p = use_var(this_var_, loc);
+Expr* Parser::this_base_obj(Type* base, SrcLoc loc, Expr* p) {
+    if (!p) p = use_var(this_var_, loc);
     u8 cv = (Types::pointee_cv(p->ty) | p->ty->base->cv) & (Type::cv_const | Type::cv_volatile);
     return un(ExprKind::Deref, Types::qual(base, cv), upcast(p, base));
 }

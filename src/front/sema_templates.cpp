@@ -10196,9 +10196,9 @@ int Parser::constraint_cmp(Func* f, Func* g, bool* unordered) {
     if (ft == gt ? ft || (!f->req_pos && !g->req_pos) : !ft != !gt || (!ft->constraints() && !gt->constraints()))
         return 0;
     auto member = [](const Func* h) { return h->cls && !h->is_static && !h->xobj; };
-    auto nonmember = [](const Func* h) { return (!h->cls || h->is_static) && !h->xobj; };
+    auto nonmember = [](const Func* h) { return !h->cls && !h->xobj; };
     int mf = member(f) && nonmember(g) ? 1 : member(g) && nonmember(f) ? -1 : 0;
-    bool objs = !mf && (f->xobj != g->xobj || f->is_static != g->is_static);
+    bool objs = !mf && f->xobj != g->xobj;
     usize fs = f->hidden - (mf > 0), gs = g->hidden - (mf < 0);
     usize n = f->ty->params.size() - fs;
     bool same = objs || n == g->ty->params.size() - gs;

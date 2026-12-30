@@ -3491,7 +3491,7 @@ Expr* Parser::unevaluated_field(u32 sym, SrcLoc loc) {
             const VBase* via = nullptr;
             const Field* f = find_field(bc, sym, &off, &via);
             if (f && !f->bit_width && !via) {
-                if (fn_ && !unevaluated() && !no_exc_check_ && !sfinae_ && !in_template_code()
+                if (fn_ && !unevaluated() && !no_exc_check_ && !sfinae_ && (!in_template_code() || in_lambda_body())
                     && !in_runtime()) [[unlikely]]
                     fatal(loc, "invalid use of non-static data member '{}::{}'", Types::display(bc),
                           String(interner().name(sym)));
@@ -3517,7 +3517,9 @@ Expr* Parser::primary_cxx_method_call(u32 sym) {
         complete_lazy(cur_class_);
         if (any_of(methods_named(cur_class_->sd, sym), [](const Func* m) { return !m->is_ctor && (!m->is_static || m->xobj); })) {
             auto args = call_args();
-            return method_call(this_object(loc), sym, args, loc, true);
+            return call_on_this(cur_class_, sym, nullptr, loc, [&](Expr* self) {
+                return method_call(self, sym, args, loc, true);
+            });
         }
     }
     Scratch<Func*> cand_buf(func_scratch_);
@@ -3552,7 +3554,9 @@ Expr* Parser::primary_cxx_method_call(u32 sym) {
         check_func_access(cur_class_, f, loc);
         return call_func(f, std::move(args), loc);
     }
-    return method_call(this_object(loc), sym, args, loc, true);
+    return call_on_this(cur_class_, sym, nullptr, loc, [&](Expr* self) {
+        return method_call(self, sym, args, loc, true);
+    });
 }
 
 void Parser::static_member_templates(Type* c, u32 name, Vec<TemplateDef*>& tds) {
@@ -3710,7 +3714,9 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
             u32 name = conversion_name(to);
             instantiate_conversion(cur_class_, Types::qual(to, conv_cv_), true);
             auto args = parse_args();
-            return method_call(this_object(loc), name, args, loc);
+            return call_on_this(cur_class_, name, nullptr, loc, [&](Expr* self) {
+                return method_call(self, name, args, loc);
+            });
         }
         pos_ = at;
     }
@@ -3736,12 +3742,16 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
         u32 op = operator_name();
         if (is(Tok::LParen)) {
             auto args = parse_args();
-            return method_call(this_object(loc), op, args, loc);
+            return call_on_this(cur_class_, op, nullptr, loc, [&](Expr* self) {
+                return method_call(self, op, args, loc);
+            });
         }
         Vec<TemplateDef*> tds = is(Tok::Lt) ? first_base_member_templates(op, false) : Vec<TemplateDef*>{};
         if (!tds.empty()) {
             Vec<TArg> bound = parse_template_arg_list(tds[0], &tds);
-            return call_member_template(tds, bound, this_object(loc), loc);
+            return call_on_this(cur_class_, op, &tds, loc, [&](Expr* self) {
+                return call_member_template(tds, bound, self, loc);
+            });
         }
         pos_ = at;
     }
@@ -3781,7 +3791,10 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
 #else
                 bool statics = !in_runtime() && std::ranges::all_of(tds, [](TemplateDef* t) { return t->is_static; });
 #endif
-                return call_member_template(tds, bound, statics ? nullptr : this_object(loc), loc);
+                if (statics) return call_member_template(tds, bound, nullptr, loc);
+                return call_on_this(cur_class_, id.sym, &tds, loc, [&](Expr* self) {
+                    return call_member_template(tds, bound, self, loc);
+                });
             }
         }
         if (peek(1).kind == Tok::Lt) {
@@ -3826,7 +3839,9 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
             if (cands.empty() && member_tmpl && this_var_ && !static_tmpl) {
 #endif
                 auto args = call_args();
-                return method_call(this_object(loc), id.sym, args, loc);
+                return call_on_this(cur_class_, id.sym, nullptr, loc, [&](Expr* self) {
+                    return method_call(self, id.sym, args, loc);
+                });
             }
 #if FTLC_CUDA
             if (member_tmpl && !needs_this) {
@@ -3848,7 +3863,10 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
                 auto args = call_args();
                 auto no_object = [](Func* m) { return m->is_static && !m->xobj; };
                 bool statics = !member_tmpl && !cands.empty() && std::ranges::all_of(cands, no_object);
-                if (this_var_ && !statics) return method_call(this_object(loc), id.sym, args, loc, true);
+                if (this_var_ && !statics)
+                    return call_on_this(cur_class_, id.sym, nullptr, loc, [&](Expr* self) {
+                        return method_call(self, id.sym, args, loc, true);
+                    });
                 Func* f = pick_overload(cands, args, loc, "member function", id.sym);
                 check_func_access(cur_class_, f, loc);
                 return call_func(f, std::move(args), loc);

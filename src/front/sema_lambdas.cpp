@@ -81,12 +81,33 @@ Expr* Parser::use_var(Var* v, SrcLoc loc) {
             return var_ref(v, loc);
     }
     if (decltype_depth_ && v->name != S_this && !can_capture(v, lambdas_.size() - 1)) return var_ref(v, loc);
-    if (!can_capture(v, lambdas_.size() - 1) && v->name != S_this && v != this_var_ && !v->const_init
-        && !v->is_const && !(v->cv & Var::obj_const) && !has_coro_ && !in_runtime()) [[unlikely]] {
+    if (v->name == S_this || v == this_var_) {
+        if (!this_captured()) [[unlikely]] this_not_captured(loc);
+    } else if (!can_capture(v, lambdas_.size() - 1) && !v->const_init && !v->is_const && !(v->cv & Var::obj_const)
+               && !has_coro_ && !in_runtime()) [[unlikely]] {
         StringView n = interner().name(v->name);
         fatal(loc, "'{}' is not captured", n);
     }
     return captured_ref(v, lambdas_.size() - 1, loc);
+}
+
+bool Parser::this_captured() const {
+    return this_var_ != lambdas_.back()->outer_this || can_capture(this_var_, lambdas_.size() - 1) || unevaluated()
+        || has_coro_ || in_runtime();
+}
+
+void Parser::this_not_captured(SrcLoc loc) { fatal(loc, "'this' is not captured"); }
+
+bool Parser::static_member_named(Type* cls, u32 name, const Vec<TemplateDef*>* tds) {
+    if (tds) return any_of(*tds, [](const TemplateDef* t) { return t->is_static; });
+    Vec<Func*> cands;
+    collect_methods(cls, name, cands);
+    if (any_of(cands, [](const Func* m) { return m->is_static && !m->xobj; })) return true;
+    bool found = false;
+    auto has = [&](Type* c) {
+        return any_of(c->sd->member_templates, [&](const TemplateDef* t) { return t->name == name && t->is_static; });
+    };
+    return class_or_base(cls, has, &found) || found;
 }
 
 bool Parser::captures_bitfield(Var* v) {
@@ -96,7 +117,7 @@ bool Parser::captures_bitfield(Var* v) {
 
 bool Parser::can_capture(Var* v, usize level) const {
     const LambdaCtx* L = lambdas_[level];
-    bool named = L->default_ref || L->default_val;
+    bool named = L->default_ref || L->default_val || (L->names_this && (v->name == S_this || v == this_var_));
     for (auto& c : L->caps) named |= c.var == v;
     for (auto& [ev, r] : L->explicit_caps) named |= ev == v;
     for (auto& [iv, ie] : L->init_exprs) named |= iv == v;
@@ -315,6 +336,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     }
     L->cls = st;
     L->coro_body = coro_body;
+    L->outer_this = this_var_;
     if (has_coro_) {
         usize k = closer(pos_ - 1);
         for (int d = 0; toks_[k].kind != Tok::Eof && !(d == 0 && toks_[k].kind == Tok::LBrace); ++k)
@@ -341,6 +363,11 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
             if (accept(Tok::Star)) L->star_this = true;
             bool pack = accept(Tok::Ellipsis);
             const Token& id = expect(Tok::Ident);
+            if (id.sym == S_this) {
+                L->names_this = true;
+                if (this_var_ && !lambdas_.empty() && fn_ == lambdas_.back()->fn && !this_captured())
+                    this_not_captured(id.loc());
+            }
             if (pack && accept(Tok::Assign)) {
                 bool ell = false;
                 usize end = expr_end(pos_, &ell);

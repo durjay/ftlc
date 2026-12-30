@@ -1647,6 +1647,27 @@ class Parser : TokenCursor, ParseState, SoftState {
     QualSelf qual_self_{};
     UnorderedSet<const Expr*> qual_prvalue_;
     Expr* this_object(SrcLoc loc);
+    bool this_captured() const;
+    [[noreturn]] void this_not_captured(SrcLoc loc);
+    bool in_lambda_body() const { return fn_ && fn_->cls && fn_->cls->is_struct() && fn_->cls->sd->is_closure; }
+    bool static_member_named(Type* cls, u32 name, const Vec<TemplateDef*>* tds);
+    // The object of a call whose function is not chosen yet, in a lambda that cannot use 'this'.
+    Expr* late_this_ = nullptr;
+    void object_used(const Func* f, const Expr* obj, SrcLoc loc) {
+        if (!late_this_ || obj != late_this_) return;
+        if (!f->is_static || f->xobj) this_not_captured(loc);
+        late_this_ = nullptr;
+    }
+    template<class F>
+    Expr* call_on_this(Type* cls, u32 name, const Vec<TemplateDef*>* tds, SrcLoc loc, F&& call) {
+        if (lambdas_.empty() || fn_ != lambdas_.back()->fn || this_captured() || !static_member_named(cls, name, tds))
+            return call(this_object(loc));
+        Expr* obj = pointee_obj(cur_class_, var_ref(this_var_, loc));
+        Override late(late_this_, obj);
+        Expr* r = call(obj);
+        if (late_this_) this_not_captured(loc);
+        return r;
+    }
     void keep_operand_matches(const Vec<Func*>& cands, usize from, const Vec<Expr*>& operands, Vec<Func*>& out);
     Expr* field_init(const Field& f, Type* cls = nullptr);
     Expr* field_init_on(const Field& f, Type* cls, Expr* obj, Expr*& seq, SrcLoc loc);
@@ -2039,7 +2060,9 @@ class Parser : TokenCursor, ParseState, SoftState {
         Var* self = nullptr;
         bool default_ref = false, default_val = false;
         bool star_this = false;
+        bool names_this = false;
         bool coro_body = false;
+        Var* outer_this = nullptr;
 #if FTLC_CUDA
         bool team = false, task = false;
 #endif
@@ -5079,7 +5102,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     static bool same_type(Type* a, Type* b);
     static bool same_visible_params(const Func* f, Type* fty);
     bool iter_member(const Func* f);
-    Expr* this_base_obj(Type* base, SrcLoc loc);
+    Expr* this_base_obj(Type* base, SrcLoc loc, Expr* p = nullptr);
     bool default_body_at() const { return is(Tok::Assign) && peek(1).kind == Tok::KwDefault; }
     bool distinct_pointees(Type* a, Type* b);
     static bool same_type_cv(Type* a, Type* b) { return a->cv == b->cv && same_type(a, b); }

@@ -9643,13 +9643,16 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
             if (!is(Tok::LParen))
                 if (Expr* r = static_member_template_ref(tds, targs, loc)) return r;
             auto args = parse_args();
-            bool member = in_member();
-            Func* f = member_template_for(tds, args, targs, member ? this_object(loc) : nullptr, loc);
-            if (!f) fatal(loc, "no matching member template");
-            if (view_on_) [[unlikely]]
-                note_call(f, {}, nullptr, args, loc);
-            if (member && f->cls && !f->is_static) args.insert(args.begin(), this_object(loc));
-            return call_func(f, std::move(args), loc);
+            auto call = [&](Expr* self) {
+                Func* f = member_template_for(tds, args, targs, self, loc);
+                if (!f) fatal(loc, "no matching member template");
+                if (view_on_) [[unlikely]]
+                    note_call(f, {}, nullptr, args, loc);
+                object_used(f, self, loc);
+                if (self && f->cls && !f->is_static) args.insert(args.begin(), self);
+                return call_func(f, std::move(args), loc);
+            };
+            return in_member() ? call_on_this(cls, name, &tds, loc, call) : call(nullptr);
         }
         if (auto gl = name == S_operator_call && cls->sd->is_closure ? generic_lambdas_.find(cls->sd)
                                                                         : generic_lambdas_.end();
@@ -9698,25 +9701,14 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
         bool member = in_member() && (tmpl || !std::ranges::all_of(cands, no_object));
         if (!member && any_of(cands, [](Func* m) { return m->is_static; }))
             erase_if(cands, [](Func* m) { return !m->is_static; });
-        if (member) {
+        if (member) return call_on_this(cls, name, nullptr, loc, [&](Expr* th) -> Expr* {
             Vec<Expr*> full{cur_class_->sd == cls->sd || base_subobjects(cls, cur_class_) != 1
-                                ? this_object(loc)
-                                : this_base_obj(cls, loc)};
+                                ? th
+                                : this_base_obj(cls, loc, th->a)};
             full.insert(full.end(), args.begin(), args.end());
             Vec<Expr*> self = full;
-            self[0] = this_object(loc);
+            self[0] = th;
             if (tmpl) add_member_templates(cls, name, self, cands, true);
-            Vec<Func*> statics;
-            for (Func* m : cands)
-                if (m->is_static && !m->xobj) statics.push_back(m);
-            if (!statics.empty()) {
-                erase_if(cands, [](Func* m) { return m->is_static && !m->xobj; });
-                if (cands.empty() || !pick_overload(cands, tmpl ? self : full, loc, nullptr, name)) {
-                    Func* sf = pick_overload(statics, args, loc, "function", name);
-                    check_func_access(cls, sf, loc, cur_class_);
-                    return call_func(sf, std::move(args), loc);
-                }
-            }
             if (name == S_assign && args.size() == 1 && full[0]->ty->is_struct() && full[0]->ty->sd == cls->sd
                 && implicit_assign_chosen(cands, full[0], args[0])) {
                 Expr* src = args[0]->ty->kind == TypeKind::Ref ? deref(args[0], loc) : args[0];
@@ -9727,11 +9719,12 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
                 }
                 return comma(assign(full[0], src), full[0]);
             }
-            Func* f = pick_overload(cands, tmpl ? self : full, loc, "member function", name);
+            Func* f = pick_overload(cands, tmpl ? self : full, loc, "member function", name, true);
+            object_used(f, th, loc);
             if (f->xobj) full = self;
             check_func_access(cls, f, loc, cur_class_);
-            return call_func(f, std::move(full), loc);
-        }
+            return call_func(f, std::move(full), loc, true);
+        });
         if (tmpl) add_member_templates(cls, name, args, cands, false);
         Func* f = pick_overload(cands, args, loc, "function", name);
         check_func_access(cls, f, loc);
@@ -9769,7 +9762,8 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
                 off -= via->offset;
             }
         } else {
-            if (fn_ && !unevaluated() && !no_exc_check_ && !sfinae_ && !in_template_code() && !in_runtime()) [[unlikely]]
+            if (fn_ && !unevaluated() && !no_exc_check_ && !sfinae_ && (!in_template_code() || in_lambda_body())
+                && !in_runtime()) [[unlikely]]
                 fatal(loc, "invalid use of non-static data member '{}::{}'", Types::display(cls),
                       String(interner().name(name)));
             obj = un(ExprKind::Deref, cls, cast(int_lit(0, long_type, loc), ptr(cls)));

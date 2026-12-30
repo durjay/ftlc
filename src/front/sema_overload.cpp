@@ -2076,7 +2076,17 @@ classify:
             && !((q->pcv | q->base->cv) & Type::cv_const))
             return bad;
         if (cxx() && t->is_scalar() && a->args().size() == 1 && a->args()[0]->kind == ExprKind::InitList) return bad;
-        if (t->is_scalar()) return a->args().empty() ? seq(ConvSeq::Standard, ConvSeq::Exact) : like(conv_seq(nullptr, t, a->args()[0], false));
+        if (cxx() && t->is_ptr() && q->kind != TypeKind::Ref && a->args().size() == 1)
+            return conv_seq(f, q, a->args()[0], false);
+        if (t->is_scalar() && a->args().empty()) return seq(ConvSeq::Standard, ConvSeq::Exact);
+        if (t->is_scalar()) {
+            // Ranked like the element itself; a reference binds to a temporary made from it.
+            ConvSeq e = conv_seq(nullptr, t, a->args()[0], false), l = like(e);
+            if (!cxx() || !l.viable()) return l;
+            e.kind = l.kind;
+            e.ref = l.ref, e.rref = l.rref, e.func_lvalue = l.func_lvalue, e.arg_rvalue = l.arg_rvalue, e.ref_cv = l.ref_cv;
+            return e;
+        }
         if (t->is_string())
             return a->args().empty()
                     || (conv_seq(nullptr, t, a->args()[0], false).viable() && !is_str_view(unref(a->args()[0]->ty)))
@@ -5126,6 +5136,7 @@ Expr* Parser::method_call_impl(Expr* obj, u32 name, Vec<Expr*>& args, SrcLoc loc
         if (worse) return surrogate_call(surr, surr_fty, obj, args, true, loc);
     }
     Func* f = pick_overload(cands, full, loc, "member function", name, true);
+    object_used(f, obj, loc);
     if (f->intrinsic_member)
         return owning_member_call(lib_subobject(obj), name, args, loc, f);
     for (usize k = probes.size(); k-- > 0;) {
