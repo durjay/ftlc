@@ -185,6 +185,22 @@ int main() {
         if (one != (i == 0 ? "o" : "oxy") || two != (i == 2 ? "xy" : "t")) return 32;
     }
 
+    // A string literal after a comma, and a pointer that the value changes.
+    std::string words[2];
+    int at = 0;
+    words[at] = (at = 1, "text");
+    words[at] += (at = 0, "x");
+    if (words[0] != "x" || words[1] != "text") return 33;
+    std::string* to = words;
+    *to = (++to, std::string("moved"));
+    if (words[0] != "x" || words[1] != "moved") return 34;
+    *to += (--to, "y");
+    if (words[0] != "xy" || words[1] != "moved") return 35;
+    char buffer[4] = "buf";
+    at = 0, words[at] = (at = 1, buffer);
+    at = 0, words[at] += (at = 1, at ? "yes" : "noo");
+    if (words[0] != "xy" || words[1] != "bufyes") return 36;
+
     // A temporary or moved object on the left stays one.
     i = 0;
     (i++, Item(1)) = make(Item(2));

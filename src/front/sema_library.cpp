@@ -307,11 +307,21 @@ Expr* Parser::moved_owning(Expr* r) {
     return steal_owning(r, r->loc);
 }
 
+// Whether `e` itself changes the variable `v`, whose address is not taken.
+static bool changes_var(Expr* e, const Var* v) {
+    if (!e) return false;
+    if ((e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc)
+        && e->a->kind == ExprKind::Var && e->a->var == v)
+        return true;
+    if (changes_var(e->a, v) || (e->kind != ExprKind::Call && changes_var(e->b, v)) || changes_var(e->third(), v)) return true;
+    return any_of(e->cargs(), [&](Expr* x) { return changes_var(x, v); });
+}
+
 Expr* Parser::object_rhs_first(Expr* l, Expr*& r) {
     const Expr* base = l;
     while (base->kind == ExprKind::Member) base = base->a;
     if (base->kind == ExprKind::Deref && base->a->kind == ExprKind::Var && !base->a->var->global
-        && !base->a->var->addr_taken)
+        && !base->a->var->addr_taken && !(has_effects(r) && changes_var(r, base->a->var)))
         base = base->a;
     if (!cxx() || !fn_ || in_runtime() || unevaluated() || base->kind == ExprKind::Var) return nullptr;
     if (r->kind == ExprKind::InitList && (l->ty->is_vector() || l->ty->is_string()) && has_effects(r)) {
@@ -320,9 +330,9 @@ Expr* Parser::object_rhs_first(Expr* l, Expr*& r) {
         r = var_ref(t, r->loc);
         return first;
     }
-    if (r->kind == ExprKind::Comma && r->ty->is_owning()) {
+    if (r->kind == ExprKind::Comma && (r->ty->is_owning() || comma_last(r)->ty->kind == TypeKind::Array)) {
         Expr* last = comma_last(r);
-        if (last->is_lvalue() && !(last->kind == ExprKind::Var && last->var->is_temp)) {
+        if (last->ty->kind == TypeKind::Array || (last->is_lvalue() && !(last->kind == ExprKind::Var && last->var->is_temp))) {
             Expr* pre = nullptr;
             for (Expr* e = r; e->kind == ExprKind::Comma; e = e->b) pre = comma(pre, e->a);
             r = last;
