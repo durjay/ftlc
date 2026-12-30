@@ -391,15 +391,16 @@ struct LexOptions {
     bool optimize_size = false;
     bool cxx26 = false;
     bool hardened = false;
+    bool reuse_memory = false;
     bool spellings = false;
     bool plugin_trace = false;
+    u8 contracts = 0;
+    u32 defer_line = 0;
     const Vec<u8>* unit_langs = nullptr;
     Vec<Pair<const char*, const char*>> c_ranges;
     const Vec<LineMapEntry>* line_map = nullptr;
     struct ProgramFiles* files = nullptr;
     StringView defer_macros;
-    u32 defer_line = 0;
-    u8 contracts = 0;
     bool fast_maps = false;
 };
 extern LexOptions lex_options;

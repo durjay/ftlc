@@ -4181,7 +4181,12 @@ Stmt* Parser::statement_inner() {
             usize b0 = pos_;
             int known = bounds_cond(s->expr);
             bounds_quiet_ += known == 0;
-            s->body = s->init ? cond_body() : scoped_statement();
+            if (hard_gate && !s->init && const_false(s->expr)) {
+                skip_statement();
+                s->body = mk_stmt(StmtKind::Empty, loc);
+            } else {
+                s->body = s->init ? cond_body() : scoped_statement();
+            }
             bounds_quiet_ -= known == 0;
             usize b1 = pos_;
             ld_gate_ -= ld_gate;

@@ -232,6 +232,7 @@ struct LinkFlags {
     bool ssp = false, ssp_strong = false, ssp_all = false;
     bool hardened = false;
     bool glibc_bridge = false;
+    bool reuse_memory = false;
     bool common = false;
     bool frame_pointer = false;
     bool pie = false;
@@ -585,6 +586,7 @@ String target_topic() {
          "-fstack-protector\tadd stack canaries as gcc does (also -strong, -all)\n"
          "-fhardened\tgcc's hardening: -fstack-protector-strong and\n"
          "\tthe library's checks\n"
+         "-freuse-memory\tmalloc reuses freed memory for blocks of other sizes\n"
          "@Targets\n"
          "x86-64 Linux\tftlc (stable)\n"
          "arm64 Linux\tftlc-a64-linux (experimental)\n"
@@ -1206,7 +1208,7 @@ Options parse_args(int argc, char** argv) {
                  || f_switch("strict-overflow", o.link.wrapv, false) || f_switch("rounding-math", o.link.rounding_math)
                  || f_switch("unsigned-char", o.link.unsigned_char) || f_switch("signed-char", o.link.unsigned_char, false)
                  || f_switch("gnu89-inline", o.gnu89_inline)
-                 || f_switch("common", o.link.common)) {
+                 || f_switch("common", o.link.common) || f_switch("reuse-memory", o.link.reuse_memory)) {
         } else if (a == "-fstack-protector" || a == "-fstack-protector-strong" || a == "-fstack-protector-all"
                    || a == "-fno-stack-protector") {
             ssp_given = true;
@@ -2238,6 +2240,7 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"uchar", &LinkFlags::unsigned_char, false}, {"debug", &LinkFlags::debug, false},
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
+    {"reusemem", &LinkFlags::reuse_memory, false},
     {"common", &LinkFlags::common, false},       {"glibcbridge", &LinkFlags::glibc_bridge, false},
     {"fp", &LinkFlags::frame_pointer, false},
 };
@@ -2246,6 +2249,7 @@ void code_flags(const Options& opt) {
     const LinkFlags& l = opt.link;
     Ftl::lex_options.fast_maps = opt.fast_maps < 0 ? opt.opt_level > 0 : opt.fast_maps;
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
+    Ftl::lex_options.reuse_memory = l.reuse_memory;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;

@@ -49,6 +49,12 @@ Diagnostics show in the order the command names the sources, and the exit status
 compiling at once takes its own memory. A command that writes other files (`-o` with `-c`, `-MD`, `--fix`,
 `--plugin-out`), reads standard input or names one object twice (`a/x.c b/x.c`) compiles one source at a time.
 
+`-freuse-memory` lets `malloc` use freed memory again for blocks of another size. Without it, a program that frees
+many blocks of one size and then allocates another size takes new memory. The option saves memory in programs that
+run for long and change their block sizes. Some programs run slower, small programs take longer to compile, and a
+program with many short threads at the same time can need more memory, so measure both. It covers blocks up to
+224 KB. Freed memory still does not go back to the system. No effect on WebAssembly.
+
 `-g` adds debug information. On x86-64 Linux at `-O0`, gdb stops at a function or a `file:line`, `bt` shows
 names and lines, and locals, arguments and class members print; library types such as `std::string` show their
 raw fields.

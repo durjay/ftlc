@@ -8,6 +8,7 @@ __thread long __ftl_mem_live;
 #define __FTL_TAG(p) (~(long)(p))
 #define __FTL_SIZE(w) ((w) & 0xffffffffffffL)
 #define __FTL_HARD __builtin_ftl_hardened()
+#define __FTL_REUSE __builtin_ftl_reuse_memory()
 long __ftl_heap_key;
 __attribute__((noinline, noreturn, cold)) void __ftl_heap_die(const char* m, long n) {
   __builtin_syscall(__FTL_NR_write, 2, (long)m, n);
@@ -86,6 +87,8 @@ void __ftl_futex_wake(volatile void* a, int n);
 #define __FTL_SPARE_UNLOCK() do { if (__FTL_UNLOCK4(&__ftl_spare_lock) == 2) __ftl_futex_wake(&__ftl_spare_lock, 1); } while (0)
 #define __FTL_PURGE_CLASS 81
 void __ftl_spare_note(long c, char* p);
+void __ftl_forget_grown(void);
+void __ftl_leave_memory(void);
 void __ftl_spare_put_all_at_exit(void) {
   struct __ftl_spare* s = __ftl_heap_left >= 1048576 ? (struct __ftl_spare*)__ftl_heap : 0;
   if (s) __ftl_zero_dirty(__ftl_heap, __ftl_heap_left), s->left = __ftl_heap_left;
@@ -297,6 +300,7 @@ void __ftl_owner_exit(void) {
   struct __ftl_owner* o = __ftl_me;
   if (!o) return;
   __ftl_take_remote(o);
+  if (__FTL_REUSE) __ftl_leave_memory();
   __FTL_SPARE_LOCK();
   __FTL_XCHG4(&o->dead, 1);
   o->next = __ftl_dead_owners;
@@ -322,7 +326,487 @@ char* __ftl_mmap_aligned(long len, long al, long flags) {
   __builtin_syscall(__FTL_NR_munmap, (long)(a + len), r + len + al - (long)(a + len));
   return a;
 }
+#define __FTL_REGION 65536L
+#define __FTL_GUARD 1024L
+/* The class of the KB that is the guard, in __ftl_cls_map. */
+#define __FTL_GUARD_CLASS 255
+#define __FTL_REUSE_AT 4194304L
+__thread struct __ftl_spare* __ftl_regions;
+__thread long __ftl_mapped;
+__thread long __ftl_mapped_since;
+__thread long __ftl_look_visits;
+long __ftl_mapped_all;
+__thread int __ftl_reuse_fails;
+__thread int __ftl_reused;
+__thread char* __ftl_chunk_dirty;
+__thread char* __ftl_heap_region;
+__thread long __ftl_chunk_need;
+static inline char* __ftl_list_next(char* p) { return __FTL_HARD ? __ftl_reveal(p) : *(char**)p; }
+static inline void __ftl_list_push(long c, char* p) {
+  if (__FTL_HARD) __ftl_protect(p, __ftl_free_lists[c]);
+  else *(char**)p = __ftl_free_lists[c];
+  __ftl_free_lists[c] = p;
+}
+long __ftl_class_of(unsigned long n);
+long __ftl_class_size(long c);
+struct __ftl_owner __ftl_nobody = {0, 0, 1};
+struct __ftl_spare* __ftl_pool;
+long __ftl_pool_since;
+int __ftl_claim_free_span(char* p);
+/* Memory that belongs to no block becomes free blocks of the sizes that fit. */
+__attribute__((noinline, cold)) void __ftl_to_blocks(char* p, long n) {
+  long skip = -(long)p & 15;
+  p += skip, n -= skip;
+  for (long c = __FTL_PURGE_CLASS - 1; c > __FTL_HL_MAX; c--)
+    for (long sz = __ftl_class_size(c); sz + 16 <= n; p += sz + 16, n -= sz + 16) {
+      *(long*)p = sz | (c << 48);
+      *(long*)(p + 8) = 0;
+      __ftl_list_push(c, p + 16);
+    }
+}
+__attribute__((noinline, cold)) void __ftl_leave_heap(void) {
+  if (__ftl_heap_left > 0) __ftl_to_blocks(__ftl_heap, __ftl_heap_left);
+  __ftl_heap = 0;
+  __ftl_heap_left = 0;
+  __ftl_heap_region = 0;
+}
+struct __ftl_span { char* base; unsigned long* bits; };
+struct __ftl_scan {
+  struct __ftl_span* table;
+  unsigned long* maps;
+  long slots, left;
+  char* last_base;
+  unsigned long* last_bits;
+};
+/* One bit for each 16 bytes of a 4 MB span, so that one word covers 1 KB. */
+__attribute__((noinline, cold)) unsigned long* __ftl_span_bits(struct __ftl_scan* s, char* p, int add) {
+  char* base = (char*)((unsigned long)p & ~4194303UL);
+  if (base == s->last_base) return s->last_bits;
+  unsigned long k = ((unsigned long)base >> 22) * 0x9E3779B97F4A7C15UL >> 20;
+  struct __ftl_span* e;
+  for (;; k++) {
+    e = &s->table[k & (unsigned long)(s->slots - 1)];
+    if (e->base == base) break;
+    if (e->base) continue;
+    if (!add || !s->left) return 0;
+    if (__builtin_ftl_threads_used()) {
+      struct __ftl_owner* o = __ftl_owner_of(base);
+      if (o != __ftl_me && (o != &__ftl_nobody || !__ftl_claim_free_span(base))) return 0;
+    }
+    s->left--;
+    e->base = base;
+    e->bits = s->maps;
+    s->maps += 4096;
+    break;
+  }
+  s->last_base = base;
+  return s->last_bits = e->bits;
+}
+__attribute__((noinline, cold)) void __ftl_mark_free(unsigned long* bits, char* a, long n) {
+  long i = (a - (char*)((unsigned long)a & ~4194303UL)) >> 4;
+  for (n >>= 4; n > 0;) {
+    long at = i & 63, k = 64 - at < n ? 64 - at : n;
+    bits[i >> 6] |= (k == 64 ? ~0UL : (1UL << k) - 1) << at;
+    i += k, n -= k;
+  }
+}
+static inline char* __ftl_block_start(char* p, long c) { return c <= __FTL_HL_MAX ? p : p - 16; }
+/* A gap that is too small for a block of its class has no owner. The guard of a region does not either; before it is
+   the end of the last heap, and behind it can be the rest of a block that was cut at a whole KB. */
+__attribute__((noinline, cold)) int __ftl_unused_gap(char* a, char* b) {
+  if (__ftl_heap && a <= __ftl_heap && __ftl_heap <= b) return 0;
+  if (__ftl_gap_left && a <= __ftl_gap && __ftl_gap < b) return 0;
+  while (a < b) {
+    long c = __ftl_hl_class(a), limit = c ? c << 4 : 1296;
+    char* e = a;
+    do e = (char*)(((unsigned long)e & ~1023UL) + 1024);
+    while (e < b && __ftl_hl_class(e) == c && e - a < limit);
+    if (e > b) e = b;
+    if (!c && (e == b || __ftl_hl_class(e) != __FTL_GUARD_CLASS)) limit = 1024;
+    if (c != __FTL_GUARD_CLASS && e - a >= limit) return 0;
+    a = e;
+  }
+  return 1;
+}
+__attribute__((noinline, cold)) long __ftl_keep_region(unsigned long* bits, char* base, char* a, char* b) {
+  a = (char*)(((unsigned long)a + 1023) & ~1023UL);
+  b = (char*)((unsigned long)b & ~1023UL);
+  if (b - a < __FTL_REGION) return 0;
+  for (long k = (a - base) >> 10; k < (b - base) >> 10; k++) bits[k] = ~0UL;
+  return b - a;
+}
+__attribute__((noinline, cold)) void __ftl_make_regions(char* base, unsigned long* bits) {
+  for (long k = 0, e; k < 4096; k = e + 1) {
+    for (e = k; e < 4096 && bits[e]; e++) {}
+    if (e == k) continue;
+    char* a = base + (k << 10);
+    unsigned char* m = __ftl_cls_map[((unsigned long)a >> 34) & 8191];
+    if (m) memset(m + (((unsigned long)a >> 10) & 16777215), 0, (unsigned long)(e - k));
+    struct __ftl_spare* s = (struct __ftl_spare*)a;
+    s->next = __ftl_regions;
+    s->left = (e - k) << 10;
+    __ftl_regions = s;
+  }
+}
+__attribute__((noinline, cold)) long __ftl_find_regions(char* base, unsigned long* bits) {
+  long found = 0;
+  char *from = 0, *to = 0;
+  for (long k = 0; k <= 4096;) {
+    char* a = 0;
+    char* b = 0;
+    /* The next range of set bits; it is cleared here and set again if it is kept. */
+    while (k < 4096 && !bits[k]) k++;
+    if (k < 4096) {
+      long i = __builtin_ctzll(bits[k]);
+      a = base + (k << 10) + (i << 4);
+      unsigned long rest = ~(bits[k] >> i);
+      long n = rest ? __builtin_ctzll(rest) : 64;
+      if (n >= 64 - i) {
+        bits[k++] &= i ? (1UL << i) - 1 : 0;
+        while (k < 4096 && bits[k] == ~0UL) bits[k++] = 0;
+        b = base + (k << 10);
+        if (k < 4096 && (bits[k] & 1)) {
+          long t = __builtin_ctzll(~bits[k]);
+          bits[k] &= ~((1UL << t) - 1);
+          b += t << 4;
+        }
+      } else {
+        bits[k] &= ~(((1UL << n) - 1) << i);
+        b = a + (n << 4);
+      }
+      if (from && (a == to || __ftl_unused_gap(to, a))) {
+        to = b;
+        continue;
+      }
+    }
+    if (from) {
+      /* The end of an old region: its guard is free too if nothing in front of it is in use. */
+      char* end = a ? a : base + 4194304;
+      for (char* e = (char*)(((unsigned long)to + __FTL_GUARD + 1023) & ~1023UL); e <= end && e - to < __FTL_GUARD + 1296; e += 1024)
+        if (__ftl_hl_class(e - __FTL_GUARD) == __FTL_GUARD_CLASS && __ftl_unused_gap(to, e)) {
+          to = e;
+          e = (char*)(((unsigned long)to + __FTL_GUARD + 1023) & ~1023UL) - 1024;
+        }
+      found += __ftl_keep_region(bits, base, from, to);
+    }
+    if (!a) break;
+    from = a, to = b;
+  }
+  return found;
+}
+static void __ftl_set_next(char* p, char* next) {
+  if (__FTL_HARD) __ftl_protect(p, next);
+  else *(char**)p = next;
+}
+/* Threads hand over long free lists. The search takes them, and gives back what it does not use. */
+__attribute__((noinline, cold)) void __ftl_take_spare_lists(unsigned char* taken, long visits) {
+  for (long c = 96; c > 0; c--) {
+    /* Blocks whose pages went back to the system stay behind all others, where the purge stops. */
+    char *p, *head = __ftl_free_lists[c], *purged = 0;
+    while (visits > 0 && __ftl_spare_lists[c] && (p = __ftl_spare_take_list(c))) {
+      char *front = 0, *tail = 0, *q = p;
+      for (; q && !(c >= __FTL_PURGE_CLASS && *(long*)(q - 8) == 1); q = __ftl_list_next(q), visits--) front = q;
+      if (q) {
+        for (char* k = q; k; k = __ftl_list_next(k), visits--) tail = k;
+        __ftl_set_next(tail, purged);
+        purged = q;
+      }
+      if (front) {
+        __ftl_set_next(front, head);
+        head = p;
+      }
+      taken[c] = 1;
+    }
+    if (purged) {
+      char* tail = 0;
+      for (char* q = head; q; q = __ftl_list_next(q)) tail = q;
+      if (tail) __ftl_set_next(tail, purged);
+      else head = purged;
+    }
+    if (taken[c]) __ftl_free_lists[c] = head;
+  }
+}
+__attribute__((noinline, cold)) void __ftl_give_spare_lists(unsigned char* taken) {
+  for (long c = 1; c < 97; c++) {
+    if (!taken[c]) continue;
+    long sz = c <= __FTL_HL_MAX ? c << 4 : __ftl_class_size(c) + 16;
+    char* p = __ftl_free_lists[c];
+    __ftl_free_lists[c] = 0;
+    if (c >= __FTL_SHARED_CLASS) __ftl_hoard[c - __FTL_SHARED_CLASS] = 0;
+    while (p) {
+      char *tail = p, *rest;
+      for (long n = sz; (rest = __ftl_list_next(tail)) && n < 524288; n += sz) tail = rest;
+      if (__FTL_HARD) __ftl_protect(tail, 0);
+      else *(char**)tail = 0;
+      __ftl_spare_note(c, p);
+      __FTL_SPARE_LOCK();
+      *(char**)(p + 8) = __ftl_spare_lists[c];
+      __ftl_spare_lists[c] = p;
+      __FTL_SPARE_UNLOCK();
+      p = rest;
+    }
+  }
+}
+/* Every span has one owner, and only the owner has a heap and regions in it. A thread that ends leaves its spans to
+   nobody and its regions in the pool. Whoever takes one of them takes the span and all its regions in the pool. */
+__attribute__((noinline, cold)) void __ftl_add_region(char* p, long n) {
+  char *a = (char*)(((unsigned long)p + 1023) & ~1023UL), *e = (char*)((unsigned long)(p + n) & ~1023UL);
+  if (e - a < __FTL_REGION) {
+    __ftl_to_blocks(p, n);
+    return;
+  }
+  struct __ftl_spare* s = (struct __ftl_spare*)a;
+  s->next = __ftl_regions;
+  s->left = e - a;
+  __ftl_regions = s;
+}
+static inline struct __ftl_owner** __ftl_owner_slot(char* p) {
+  return &__ftl_owner_map[((unsigned long)p >> 34) & 8191][((unsigned long)p >> 22) & 4095];
+}
+__attribute__((noinline, cold)) void __ftl_leave_memory(void) {
+  char *p = __ftl_heap, *e = p + __ftl_heap_left, *whole = (char*)(((unsigned long)p + 4194303) & ~4194303UL);
+  if (p && !__ftl_heap_region && whole < e) {
+    if (__ftl_dirty_end < whole) __ftl_dirty_end = whole;
+    __ftl_heap = whole;
+    __ftl_heap_left = e - whole;
+    e = whole;
+  } else {
+    __ftl_heap = 0;
+    __ftl_heap_left = 0;
+  }
+  if (p && e > p) __ftl_add_region(p, e - p);
+  if (__ftl_gap_left >= 1296) __ftl_to_blocks(__ftl_gap, __ftl_gap_left);
+  __ftl_gap_left = 0;
+  __ftl_heap_region = 0;
+  __FTL_XADD8(&__ftl_pool_since, __ftl_mapped_since);
+  struct __ftl_spare* last = __ftl_regions;
+  while (last && last->next) last = last->next;
+  __FTL_SPARE_LOCK();
+  for (long k = 0; k < 8192; k++) {
+    struct __ftl_owner** m = __ftl_owner_map[k];
+    for (long i = 0; m && i < 4096; i++)
+      if (m[i] == __ftl_me) m[i] = &__ftl_nobody;
+  }
+  if (last) {
+    last->next = __ftl_pool;
+    __ftl_pool = __ftl_regions;
+  }
+  __FTL_SPARE_UNLOCK();
+  __ftl_regions = 0;
+}
+/* With the lock: makes this thread the owner of the span of p, which belongs to nobody. */
+__attribute__((noinline, cold)) void __ftl_claim_span(char* p) {
+  *__ftl_owner_slot(p) = __ftl_me;
+  for (struct __ftl_spare** at = &__ftl_pool; *at;) {
+    struct __ftl_spare* s = *at;
+    if (((unsigned long)s ^ (unsigned long)p) >> 22) {
+      at = &s->next;
+      continue;
+    }
+    *at = s->next;
+    s->next = __ftl_regions;
+    __ftl_regions = s;
+  }
+}
+__attribute__((noinline, cold)) int __ftl_claim_free_span(char* p) {
+  __FTL_SPARE_LOCK();
+  int ok = __ftl_owner_of(p) == &__ftl_nobody;
+  if (ok) __ftl_claim_span(p);
+  __FTL_SPARE_UNLOCK();
+  return ok;
+}
+__attribute__((noinline, cold)) void __ftl_take_from_pool(long need) {
+  __FTL_SPARE_LOCK();
+  struct __ftl_spare* s = __ftl_pool;
+  for (int k = 0; s && k < 1024 && s->left < need + __FTL_GUARD; k++) s = s->next;
+  if (s && s->left >= need + __FTL_GUARD) __ftl_claim_span((char*)s);
+  __FTL_SPARE_UNLOCK();
+}
+/* Leaves the spans of all regions but the first few to other threads, except where this thread has its heap. */
+__attribute__((noinline, cold)) void __ftl_share_regions(long keep) {
+  __FTL_SPARE_LOCK();
+  for (struct __ftl_spare* s = __ftl_regions; s; s = s->next) {
+    if (keep > 0) {
+      keep -= s->left;
+      continue;
+    }
+    if (!(((unsigned long)s ^ (unsigned long)__ftl_heap) >> 22)
+        || !(((unsigned long)s ^ (unsigned long)(__ftl_heap + __ftl_heap_left)) >> 22) || !(((unsigned long)s ^ (unsigned long)__ftl_gap) >> 22))
+      continue;
+    *__ftl_owner_slot((char*)s) = &__ftl_nobody;
+  }
+  for (struct __ftl_spare** at = &__ftl_regions; *at;) {
+    struct __ftl_spare* s = *at;
+    if (*__ftl_owner_slot((char*)s) != &__ftl_nobody) {
+      at = &s->next;
+      continue;
+    }
+    *at = s->next;
+    s->next = __ftl_pool;
+    __ftl_pool = s;
+  }
+  __FTL_SPARE_UNLOCK();
+}
+/* Finds ranges of free blocks, whatever their size, and takes them from the free lists as regions. */
+__attribute__((noinline, cold)) int __ftl_find_free_regions(long visits) {
+#if !defined(__wasm__)
+  long seen[97] = {0};
+  unsigned char taken[97] = {0};
+  int shared = __builtin_ftl_threads_used() && __ftl_threaded;
+  if (__builtin_ftl_threads_used()) {
+    if (!__ftl_me) return 0;
+    if (__FTL_LOADP(&__ftl_me->remote)) __ftl_take_remote(__ftl_me);
+  }
+  struct __ftl_scan s = {0};
+  s.left = __ftl_mapped_all / 4194304 * 2 + 16;
+  for (s.slots = 64; s.slots < s.left * 2; s.slots *= 2) {}
+  long len = s.slots * (long)sizeof(struct __ftl_span) + s.left * 32768;
+  char* mem = __ftl_mmap_raw(len);
+  if (!mem) return 0;
+  s.table = (struct __ftl_span*)mem;
+  s.maps = (unsigned long*)(mem + s.slots * (long)sizeof(struct __ftl_span));
+  long found = 0, free_bytes = 0, old = 0;
+  if (shared) __ftl_take_spare_lists(taken, visits);
+  /* The regions that are left take part, so that they can grow. */
+  struct __ftl_spare *regions = __ftl_regions, *next_region;
+  __ftl_regions = 0;
+  for (; regions; regions = next_region) {
+    next_region = regions->next;
+    unsigned long* bits = __ftl_span_bits(&s, (char*)regions, 1);
+    if (bits) {
+      old += regions->left;
+      __ftl_mark_free(bits, (char*)regions, regions->left);
+    } else {
+      regions->next = __ftl_regions;
+      __ftl_regions = regions;
+    }
+  }
+  if (__ftl_gap_left < 1296) __ftl_gap_left = 0;
+  __ftl_forget_grown();
+  for (long c = 96; c > 0 && visits > 0; c--) {
+    long sz = c <= __FTL_HL_MAX ? c << 4 : __ftl_class_size(c) + 16;
+    for (char* p = __ftl_free_lists[c]; p && visits > 0; p = __ftl_list_next(p)) {
+      visits--;
+      __ftl_look_visits++;
+      seen[c]++;
+      char* a = __ftl_block_start(p, c);
+      if (((unsigned long)a ^ (unsigned long)(a + sz - 1)) >> 22) continue;
+      unsigned long* bits = __ftl_span_bits(&s, a, 1);
+      if (!bits) continue;
+      free_bytes += sz;
+      __ftl_mark_free(bits, a, sz);
+    }
+  }
+  if (!free_bytes && !old) goto done;
+  for (long k = 0; k < s.slots; k++)
+    if (s.table[k].base) found += __ftl_find_regions(s.table[k].base, s.table[k].bits);
+  if (found) {
+    s.last_base = 0;
+    for (long c = 1; c < 97; c++) {
+      if (!seen[c]) continue;
+      long sz = c <= __FTL_HL_MAX ? c << 4 : __ftl_class_size(c) + 16;
+      char *head = 0, *tail = 0, *next, *p;
+      for (p = __ftl_free_lists[c]; p && seen[c]-- > 0; p = next) {
+        next = __ftl_list_next(p);
+        char *a = __ftl_block_start(p, c), *z = a + sz - 16;
+        unsigned long* bits = ((unsigned long)a ^ (unsigned long)z) >> 22 ? 0 : __ftl_span_bits(&s, a, 0);
+        unsigned long i = ((unsigned long)a & 4194303) >> 4, j = ((unsigned long)z & 4194303) >> 4;
+        /* A large block can stick out at both ends, so look at its first whole KB as well. */
+        if (bits && ((bits[i >> 6] >> (i & 63) & 1) || (bits[j >> 6] >> (j & 63) & 1) || (sz >= 2048 && (bits[(i + 63) >> 6] & 1)))) {
+          if (c >= __FTL_PURGE_CLASS && *(long*)(p - 8) != 1) __ftl_purgeable -= sz - 16;
+          if (c >= __FTL_SHARED_CLASS && __ftl_hoard[c - __FTL_SHARED_CLASS] > 0) __ftl_hoard[c - __FTL_SHARED_CLASS] -= sz - 16;
+          continue;
+        }
+        if (tail) {
+          if (__FTL_HARD) __ftl_protect(tail, p);
+          else *(char**)tail = p;
+        } else head = p;
+        tail = p;
+      }
+      if (tail) {
+        if (__FTL_HARD) __ftl_protect(tail, p);
+        else *(char**)tail = p;
+      } else head = p;
+      __ftl_free_lists[c] = head;
+    }
+    for (long k = 0; k < s.slots; k++)
+      if (s.table[k].base) __ftl_make_regions(s.table[k].base, s.table[k].bits);
+  }
+done:
+  if (shared) __ftl_give_spare_lists(taken);
+  __builtin_syscall(__FTL_NR_munmap, (long)mem, len);
+  return free_bytes ? found - old >= free_bytes / 2 : -1;
+#else
+  return 0;
+#endif
+}
+/* A short look first, whose cost is small beside the page faults of the memory taken since the last one. */
+__attribute__((noinline, cold)) void __ftl_reuse_memory(void) {
+  long since = __ftl_mapped_since;
+  __ftl_mapped_since = 0;
+  __ftl_look_visits = 0;
+  int r = __ftl_find_free_regions(since / ((__ftl_reuse_fails & 3) == 3 ? 16 : 256));
+  if (r > 0) __ftl_find_free_regions(1L << 40);
+  if (__builtin_ftl_threads_used() && __ftl_threaded) __ftl_share_regions(since / 16);
+  if (r > 0) __ftl_reuse_fails = 0;
+  else if (r == 0) __ftl_reuse_fails++;
+}
+__attribute__((noinline, cold)) unsigned char* __ftl_cls_part(char* p) {
+  unsigned char** top = &__ftl_cls_map[((unsigned long)p >> 34) & 8191];
+  if (!*top) {
+    char* m = __ftl_mmap_raw(16777216);
+    if (!m) return 0;
+    if (__FTL_CASP(top, 0, (long)m) != 0) __builtin_syscall(__FTL_NR_munmap, (long)m, 16777216);
+  }
+  return *top;
+}
+__attribute__((noinline, cold)) char* __ftl_take_region(long need, long* size) {
+  struct __ftl_spare** at = &__ftl_regions;
+  for (int k = 0; *at && k < 1024; k++, at = &(*at)->next) {
+    struct __ftl_spare* s = *at;
+    if (s->left < need + __FTL_GUARD) continue;
+    unsigned char* m = __ftl_cls_part((char*)s);
+    if (!m) return 0;
+    *at = s->next;
+    *size = s->left - __FTL_GUARD;
+    char* end = (char*)s + s->left;
+    m[((unsigned long)(end - __FTL_GUARD) >> 10) & 16777215] = __FTL_GUARD_CLASS;
+    __ftl_chunk_dirty = end;
+    return (char*)s;
+  }
+  return 0;
+}
+__attribute__((noinline, cold)) char* __ftl_reuse_chunk(long* size) {
+  __ftl_chunk_dirty = 0;
+  if (__builtin_ftl_threads_used() && !__ftl_me) __ftl_me_get();
+  if (__ftl_pool_since) __ftl_mapped_since += (long)__FTL_XCHGP(&__ftl_pool_since, 0);
+  char* q = __ftl_take_region(__ftl_chunk_need, size);
+  if (!q && __ftl_pool) {
+    __ftl_take_from_pool(__ftl_chunk_need);
+    q = __ftl_take_region(__ftl_chunk_need, size);
+  }
+  if (!q) {
+    long at = __ftl_mapped / 16 > __FTL_REUSE_AT ? __ftl_mapped / 16 : __FTL_REUSE_AT;
+    if (__ftl_mapped_since >= at << (__ftl_reuse_fails < 2 ? __ftl_reuse_fails : 2) && __ftl_mapped_since / 16 >= __ftl_look_visits)
+      __ftl_reuse_memory();
+    else return 0;
+    q = __ftl_take_region(__ftl_chunk_need, size);
+    if (!q && __ftl_pool) {
+      __ftl_take_from_pool(__ftl_chunk_need);
+      q = __ftl_take_region(__ftl_chunk_need, size);
+    }
+  }
+  if (q) {
+    __ftl_reused = 1;
+    __ftl_mapped_since += *size;
+  }
+  return q;
+}
 char* __ftl_new_chunk(long* size) {
+  if (__FTL_REUSE) {
+    char* q = __ftl_reuse_chunk(size);
+    if (q) return q;
+  }
   if (__ftl_spare_chunks) {
     char* s = __ftl_spare_take_chunk(size);
     if (s) {
@@ -341,6 +825,12 @@ char* __ftl_new_chunk(long* size) {
     a = __ftl_mmap_aligned(4194304, 4194304, 34);
   }
   if (__builtin_ftl_threads_used() && a) __ftl_own(a, *size);
+  if (__FTL_REUSE) {
+    if (!a) return 0;
+    __ftl_mapped += *size, __ftl_mapped_since += *size;
+    if (__builtin_ftl_threads_used()) __FTL_XADD8(&__ftl_mapped_all, *size);
+    else __ftl_mapped_all += *size;
+  }
   return a;
 }
 char* __ftl_chunk(long n) {
@@ -350,9 +840,14 @@ char* __ftl_chunk(long n) {
   }
   if (n > __ftl_heap_left) {
     long size;
+    if (__FTL_REUSE) __ftl_chunk_need = n;
     char* c = __ftl_new_chunk(&size);
     if (!c) return 0;
     __ftl_leave_chunk();
+    if (__FTL_REUSE) {
+      if (__ftl_reused) __ftl_leave_heap();
+      __ftl_dirty_end = __ftl_heap_region = __ftl_chunk_dirty;
+    }
     __ftl_heap = c;
     __ftl_heap_left = size;
   }
@@ -382,8 +877,13 @@ __attribute__((noinline)) char* __ftl_run_carve(long c, long sz) {
   char* p = (char*)(((unsigned long)__ftl_heap + 1023) & ~1023UL);
   if (!__ftl_heap || p + len > __ftl_heap + __ftl_heap_left) {
     long size;
+    if (__FTL_REUSE) __ftl_chunk_need = len + 1024;
     char* ch = __ftl_new_chunk(&size);
     if (!ch) return 0;
+    if (__FTL_REUSE) {
+      if (__ftl_reused) __ftl_leave_heap();
+      if (__ftl_heap_left < 1296) __ftl_heap_left = 0;
+    }
     if (__ftl_heap_left > __ftl_gap_left) {
       __ftl_gap = __ftl_heap;
       __ftl_gap_left = __ftl_heap_left;
@@ -391,11 +891,13 @@ __attribute__((noinline)) char* __ftl_run_carve(long c, long sz) {
     __ftl_leave_chunk();
     __ftl_heap = ch;
     __ftl_heap_left = size;
+    if (__FTL_REUSE) __ftl_dirty_end = __ftl_heap_region = __ftl_chunk_dirty;
     p = (char*)(((unsigned long)ch + 1023) & ~1023UL);
     if (p + len > ch + size) return 0;
   }
   long skip = p - __ftl_heap;
-  if (skip > __ftl_gap_left) {
+  if (__FTL_REUSE) {
+  } else if (skip > __ftl_gap_left) {
     __ftl_gap = __ftl_heap;
     __ftl_gap_left = skip;
   }
@@ -529,6 +1031,9 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
       h = __ftl_gap;
       __ftl_gap += sz + 16;
       __ftl_gap_left -= sz + 16;
+      if (__FTL_REUSE) {
+        if (__ftl_gap_left < 1296) __ftl_gap_left = 0;
+      }
       if (h < __ftl_dirty_end) __ftl_last_block_zeroed = 0;
     } else if (sz + 16 <= __ftl_heap_left) {
       h = __ftl_heap;
@@ -559,10 +1064,17 @@ void* malloc(unsigned long n) {
   return __ftl_malloc_slow(n);
 }
 __thread char* __ftl_grown;
+void __ftl_forget_grown(void) { __ftl_grown = 0; }
 __attribute__((noinline)) int __ftl_grow_in_place(char* p, long w, unsigned long n) {
   long cls = w >> 48, have = __FTL_SIZE(w);
   if ((long)n <= have) return cls < 105 || cls == 255;
   if (cls >= 105 || p + have != __ftl_heap || n > 1048576) return 0;
+  if (__FTL_REUSE) {
+    /* A free moves the heap back to the block, so the block has to be in a span where this thread may have it. */
+    if ((((unsigned long)p - 16) ^ (unsigned long)__ftl_heap) >> 22
+        && (__ftl_heap_region || (__builtin_ftl_threads_used() && __ftl_owner_of(p - 16) != __ftl_me)))
+      return 0;
+  }
   long c = __ftl_class_of(n), sz = __ftl_class_size(c);
   char* l = __ftl_free_lists[c];
   if (sz - have > __ftl_heap_left || (l && (__FTL_HARD || *(char**)l))) return 0;
@@ -631,6 +1143,9 @@ void __ftl_free_slow(char* c, long w) {
 __attribute__((noinline)) void __ftl_free_dead(char* c) {
   long cls = *(long*)(c - 16) >> 48;
   if (cls < 105 && ((long*)c)[1] == __ftl_heap_key) __ftl_double_free_check(c, __ftl_free_lists[cls]);
+  if (__FTL_REUSE) {
+    if (((long*)c)[1] == __ftl_heap_key) __ftl_heap_die("free(): double free detected\n", 29);
+  }
   if (cls == 255 && (c == __ftl_big_cache[0] || c == __ftl_big_cache[1])) __ftl_double_free_check(c, c);
   if (__builtin_ftl_threads_used() && cls == 255)
     for (int k = 0; k < __FTL_BIG_SHARED; k++)
@@ -670,6 +1185,9 @@ void free(void* p) {
     return;
   }
   if (__FTL_HARD && ((long*)c)[1] == __ftl_heap_key) __ftl_double_free_check(c, __ftl_free_lists[hc]);
+  if (__FTL_REUSE) {
+    if (hc == __FTL_GUARD_CLASS) __ftl_heap_die("free(): invalid pointer\n", 24);
+  }
   if (__builtin_ftl_threads_used() && __ftl_threaded) {
     struct __ftl_owner* o = __ftl_owner_of(c);
     if (o && o != __ftl_me) {
