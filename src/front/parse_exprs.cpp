@@ -81,7 +81,7 @@ void Parser::check_read_only(const Expr* l, const char* what) {
     auto field_at = [](const Field& f, const Expr* m) {
         return f.offset == m->ival && f.bit_offset == m->bit_offset && f.bit_width == m->bit_width && same_type(f.ty, m->ty);
     };
-    if (l->ty->is_owning()) {
+    if (l->ty->is_owning() || is_function_wrapper(l->ty)) {
         if (obj_const(l)) {
             if (sfinae_fails()) return;
 #if !FTLC_CUDA
