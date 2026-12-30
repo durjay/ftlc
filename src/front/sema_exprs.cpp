@@ -2782,7 +2782,7 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
                     fatal(l->loc, "no viable overloaded '=': the object of type '{}' is const", Types::display(Types::unqual(l->ty)));
                 }
                 if (f && !(f->implicit && f->default_assign))
-                    return f->is_virtual && !in_runtime() ? virtual_call(f, args, l->loc) : call_func(f, args, l->loc);
+                    return f->is_virtual && !(f->runtime && in_runtime()) ? virtual_call(f, args, l->loc) : call_func(f, args, l->loc);
             }
         }
         if (user && cxx() && !is_sf(l->ty) && !is_i128(l->ty)

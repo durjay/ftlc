@@ -898,7 +898,7 @@ Type* Parser::base_named(Type* b, u32 name) {
 
 Expr* Parser::conversion_call(Func* f, Expr* obj, SrcLoc loc) {
     Vec<Expr*> a{obj};
-    return f->is_virtual && !in_runtime() ? virtual_call(f, a, loc) : call_func(f, std::move(a), loc);
+    return f->is_virtual && !(f->runtime && in_runtime()) ? virtual_call(f, a, loc) : call_func(f, std::move(a), loc);
 }
 
 namespace {
