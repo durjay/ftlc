@@ -1434,6 +1434,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void inherit_template_defaults(ThinVec<TParamDef>& to, const ThinVec<TParamDef>& from);
     void define_forward_template(TemplateDef* old, ThinVec<TParamDef> params, usize pos);
     void add_member_templates(Type* cls, u32 name, Vec<Expr*>& args, Vec<Func*>& out, bool with_obj);
+    bool arg_kinds_fit(const TemplateDef* td, const Vec<TArg>& given) const;
 #if FTLC_CUDA
     bool given_args_fit(TemplateDef* td, const Vec<TArg>& given);
     bool void_arg(const Expr* a) const { return a->ty == void_type && a->kind == ExprKind::Call && !in_pattern_; }
@@ -2187,6 +2188,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         Type* cls;
         Vec<Func*> all;
         u32 name = 0;
+        Vec<TArg> given{};
+        Vec<TemplateDef*> tds{};
     };
     UnorderedMap<const Expr*, MfpSet> mfp_overloads_;
     void instantiate_conversion(Type* cls, Type* to, bool by_name = false, Vec<Func*>* made_out = nullptr);
@@ -4163,8 +4166,15 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<Func*, Vec<TArg>> template_ref_args_;
     UnorderedMap<const Expr*, Vec<Func*>> overload_refs_;
     UnorderedMap<const Expr*, Vec<TemplateDef*>> mixed_refs_;
-    UnorderedMap<const Expr*, Vec<TArg>> partial_refs_;
-    Func* specialization_of_type(const Vec<TemplateDef*>& tds, Type* fty, SrcLoc loc, const Vec<TArg>* given = nullptr);
+    struct PartialRef {
+        Vec<TArg> given;
+        Vec<TemplateDef*> tds;
+    };
+    UnorderedMap<const Expr*, PartialRef> partial_refs_;
+    Expr* explicit_template_ref(const Vec<TemplateDef*>& tds, const Vec<TArg>& given, SrcLoc loc);
+    Func* specialization_of_type(const Vec<TemplateDef*>& tds, Type* fty, SrcLoc loc, const Vec<TArg>* given = nullptr,
+                                 const Type* member = nullptr);
+    static bool object_param_fits(const Func* f, const Type* member);
     bool better_specialization(Func* x, Func* y);
     Func* target_overload(const Expr* e, Type* fty);
     Expr* template_ref(Vec<TemplateDef*> tds, SrcLoc loc);

@@ -4221,59 +4221,13 @@ Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_expl
     while (td->next && template_hidden(td)) td = td->next;
 #endif
     if (has_explicit) {
-#if FTLC_CUDA
-        auto unfit = [&](TemplateDef* t) { return !given_args_fit(t, targs); };
-        if (tds.size() > 1 && !std::ranges::all_of(tds, unfit)) erase_if(tds, unfit);
-        td = tds[0];
+#if !FTLC_CUDA
+        Vec<TemplateDef*> tds;
+        for (TemplateDef* o = td; o; o = o->next)
+            if (o == td || (!o->is_class && !o->is_var && !template_hidden(o))) tds.push_back(o);
 #endif
-        Vec<Func*> alts;
-#if FTLC_CUDA
-        for (TemplateDef* o : Span(tds).subspan(1)) {
-            if (o->is_class || o->is_var || targs.size() > o->params.size() || !pointer_args_fit(o, targs)) continue;
-#else
-        for (TemplateDef* o = td->next; o; o = o->next) {
-            if (o->is_class || o->is_var || template_hidden(o) || targs.size() > o->params.size() || !pointer_args_fit(o, targs))
-                continue;
-#endif
-            Func* of = nullptr;
-            softly([&] {
-                Vec<TArg> oa = targs.size() < o->params.size() || (!o->params.empty() && o->params.back().is_pack)
-                    ? template_args(o, targs)
-                    : targs;
-                return (!o->constraints() || check_constraints(o, oa)) && (of = instantiate_func(o, oa)) != nullptr;
-            });
-            if (of) alts.push_back(of);
-        }
-        Func* fi = nullptr;
-        Vec<TArg> given = targs;
-        bool partial = targs.size() < td->params.size() || (!td->params.empty() && td->params.back().is_pack);
-        auto first = [&] {
-            if (partial) targs = template_args(td, targs);
-            return pointer_args_fit(td, targs) && (!td->constraints() || check_constraints(td, targs))
-                && (fi = instantiate_func(td, targs)) != nullptr;
-        };
-        if (alts.empty() && targs.size() < td->params.size() && !td->params[targs.size()].dflt_pos
-            && !td->params[targs.size()].is_pack) {
-            Expr* r = template_ref({td}, loc);
-            template_ref_args_[r->fn] = targs;
-            return r;
-        }
-        if (alts.empty() ? !first() : !softly(first)) fi = nullptr;
-        if (!fi && alts.empty())
-            fatal(loc, "no matching specialization of function template '{}'",
-                  String(interner().name(td->name)));
-        if (fi) alts.insert(alts.begin(), fi);
-#if FTLC_CUDA
-        if (view_filter_ && alts.size() > 1)
-            erase_if(alts, [&, all = alts](Func* f) {
-                return any_of(all, [&](Func* g) { return nearer_version(g, f) > 0; });
-            });
-#endif
-        if (alts.size() == 1 && !partial) deduce_ret_now(alts[0]);
-        Expr* r = fn_ref(alts[0], loc);
-        if (alts.size() > 1) overload_refs_[r] = std::move(alts);
-        else if (partial) partial_refs_[r] = std::move(given);
-        return r;
+        if (Expr* r = explicit_template_ref(tds, targs, loc)) return r;
+        fatal(loc, "no matching specialization of function template '{}'", String(interner().name(td->name)));
     }
 #if FTLC_CUDA
     if (plain.empty()) return template_ref(tds, loc);
@@ -5893,6 +5847,7 @@ Expr* Parser::limits_member(Type* t, StringView m, bool call, SrcLoc loc) {
 }
 
 Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) {
+    Override any_member(cstyle_cast_, cstyle_cast_ || (ty->mem_of && name == "reinterpret_cast"));
     if (cxx() && (ty->kind == TypeKind::Ref || ty->kind == TypeKind::Ptr) && ty->base->is_struct())
         complete_lazy(ty->base);
     if (name == "dynamic_cast") return dynamic_cast_to(v, ty, loc);

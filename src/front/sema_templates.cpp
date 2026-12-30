@@ -8576,6 +8576,19 @@ Vec<TArg> Parser::bind_placeholders(const TemplateDef* td) {
     return own;
 }
 
+bool Parser::arg_kinds_fit(const TemplateDef* td, const Vec<TArg>& given) const {
+    if (given.empty()) return true;
+    if (td->params.empty() || (given.size() > td->params.size() && !td->params.back().is_pack)) return false;
+    for (usize i = 0; i < given.size(); ++i) {
+        const TParamDef& p = td->params[min(i, td->params.size() - 1)];
+        if (Tok t = toks_[p.type_pos].kind; !p.is_type && !p.is_template && (t == Tok::KwBool || t == Tok::KwBool2)
+            && !given[i].vph && given[i].which == TArg::None && (given[i].value & ~i64{1}))
+            return false;
+        if (p.is_template != (given[i].tt() != nullptr) || (!p.is_template && p.is_type != (given[i].ty != nullptr))) return false;
+    }
+    return true;
+}
+
 bool Parser::pointer_args_fit(TemplateDef* td, const Vec<TArg>& given) {
     for (usize i = 0; !td->runtime && i < given.size() && i < td->params.size(); ++i) {
         const TParamDef& p = td->params[i];

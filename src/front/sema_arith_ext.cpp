@@ -984,6 +984,17 @@ Expr* Parser::explicit_cast(Expr* e, Type* to) {
 }
 
 Expr* Parser::cast(Expr* e, Type* to, bool expl) {
+    if (!mfp_overloads_.empty() && e->kind == ExprKind::Int && (e->ty == to || to->kind == TypeKind::Bool)) [[unlikely]]
+        if (auto m = mfp_overloads_.find(e); m != mfp_overloads_.end() && m->second.all.empty() && !m->second.tds.empty()) {
+            if (sfinae_fails()) return int_lit(0, to, e->loc);
+            fatal(e->loc, "the type of member function template '{}' cannot be deduced from its explicit arguments",
+                  String(interner().name(m->second.name)));
+        }
+    if (!partial_refs_.empty() && e->kind == ExprKind::Int && to->kind == TypeKind::Ptr && !to->mem_of
+        && to->base->kind == TypeKind::Func) [[unlikely]]
+        if (auto p = partial_refs_.find(e); p != partial_refs_.end())
+            if (Func* f = specialization_of_type(p->second.tds, to->base, e->loc, &p->second.given))
+                return deduce_ret_now(f), func_address(f, e->loc);
     if (e->ty == to && to->is_scalar() && e->kind != ExprKind::FuncRef) {
         return operand_type(e) == to ? e : un(ExprKind::Cast, to, e);
     }
@@ -1097,8 +1108,10 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     }
     if (!mfp_overloads_.empty() && to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func) [[unlikely]] {
         e = resolve_member_fn_pointer(e, to);
-        if (!to->mem_of && cxx() && !in_runtime() && !expl && !cstyle_cast_)
-            if (auto it = mfp_overloads_.find(e); it != mfp_overloads_.end()) {
+        // An explicit cast may still convert the one function that the arguments complete.
+        if (bool implicit = !expl && !cstyle_cast_; cxx() && !in_runtime() && (implicit || to->mem_of))
+            if (auto it = mfp_overloads_.find(e); it != mfp_overloads_.end()
+                && (!to->mem_of || (!it->second.tds.empty() && (implicit || it->second.all.empty())))) {
                 if (sfinae_fails()) return int_lit(0, to, e->loc);
                 u32 name = it->second.all.empty() ? it->second.name : it->second.all[0]->method;
                 fatal(e->loc, "no matches converting function '{}' to type '{}'", String(interner().name(name)),

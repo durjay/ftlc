@@ -815,15 +815,18 @@ __attribute__((noinline)) void Parser::brace_narrowing_check(Expr* x, const Type
 }
 
 [[gnu::noinline]] Expr* Parser::decay_slow(Expr* e) {
-#if FTLC_CUDA
     if (e->kind == ExprKind::FuncRef) {
-        const bool open = template_refs_.contains(e->fn) || (overload_refs_.contains(e) && names_several(e));
-        return open ? e : func_address(e->fn, e->loc);
-    }
+#if FTLC_CUDA
+        if (template_refs_.contains(e->fn) || (overload_refs_.contains(e) && names_several(e))) return e;
 #else
-    if (e->kind == ExprKind::FuncRef)
-        return template_refs_.contains(e->fn) || overload_refs_.contains(e) ? e : func_address(e->fn, e->loc);
+        if (template_refs_.contains(e->fn) || overload_refs_.contains(e)) return e;
 #endif
+        Expr* r = func_address(e->fn, e->loc);
+        // The other templates still count if the address is converted to another function pointer type.
+        if (auto p = partial_refs_.find(e); p != partial_refs_.end() && p->second.tds.size() > 1)
+            partial_refs_[r] = PartialRef(p->second);
+        return r;
+    }
     if (e->kind == ExprKind::Deref && e->ty->kind == TypeKind::Func) return addr_of(e);
     if (e->ty->kind == TypeKind::Array) {
         mark_addr_taken(e);
@@ -2237,27 +2240,60 @@ Expr* Parser::call_member_template(const Vec<TemplateDef*>& tds, const Vec<TArg>
 }
 
 Expr* Parser::static_member_template_ref(const Vec<TemplateDef*>& tds, const Vec<TArg>& bound, SrcLoc loc) {
-    Vec<Func*> alts;
-    for (TemplateDef* td : tds) {
-        bool pack = !td->params.empty() && td->params.back().is_pack;
+    Vec<TemplateDef*> statics;
+    for (TemplateDef* td : tds)
+        if (td->is_static) statics.push_back(td);
+    return statics.empty() ? nullptr : explicit_template_ref(statics, bound, loc);
+}
+
+// 'f<args>' without a call: keeps every template that the arguments fit, for the target type to choose from.
+Expr* Parser::explicit_template_ref(const Vec<TemplateDef*>& tds, const Vec<TArg>& given, SrcLoc loc) {
+    Vec<TemplateDef*> fits;
+    for (TemplateDef* td : tds)
 #if FTLC_CUDA
-        if (!td->is_static || (bound.size() > td->params.size() && !pack) || !given_args_fit(td, bound)) continue;
+        if (arg_kinds_fit(td, given) && given_args_fit(td, given)) fits.push_back(td);
 #else
-        if (!td->is_static || (bound.size() > td->params.size() && !pack)) continue;
+        if (arg_kinds_fit(td, given)) fits.push_back(td);
 #endif
-        Vec<TArg> targs = bound;
+    Vec<Func*> alts;
+    bool partial = false;
+    for (usize i = 0; i < fits.size();) {
+        TemplateDef* td = fits[i];
+        usize n = td->params.size();
+        bool pack = n && td->params.back().is_pack;
+        if (given.size() < n && !td->params[given.size()].dflt_pos && !td->params[given.size()].is_pack) {
+            partial = true, ++i;
+            continue;
+        }
         Func* fi = nullptr;
         auto inst = [&] {
-            if (targs.size() < td->params.size() || pack) targs = template_args(td, targs);
+            Vec<TArg> targs = given.size() < n || pack ? template_args(td, given) : given;
             return pointer_args_fit(td, targs) && (!td->constraints() || check_constraints(td, targs))
                 && (fi = instantiate_func(td, targs)) != nullptr;
         };
-        if (tds.size() > 1 ? softly(inst) : inst()) alts.push_back(fi);
+        if (fits.size() > 1 ? !softly(inst) : !inst()) {
+            fits.erase(fits.begin() + i);
+            continue;
+        }
+        partial |= given.size() < n || pack, ++i;
+        alts.push_back(fi);
     }
-    if (alts.empty()) return nullptr;
-    if (alts.size() == 1 && !is(Tok::LParen)) deduce_ret_now(alts[0]);
+    if (alts.empty()) {
+        if (fits.empty()) return nullptr;
+        Expr* r = template_ref(std::move(fits), loc);
+        template_ref_args_[r->fn] = given;
+        return r;
+    }
+#if FTLC_CUDA
+    if (view_filter_ && alts.size() > 1)
+        erase_if(alts, [&, all = alts](Func* f) {
+            return any_of(all, [&](Func* g) { return nearer_version(g, f) > 0; });
+        });
+#endif
+    if (alts.size() == 1 && !partial && !is(Tok::LParen)) deduce_ret_now(alts[0]);
     Expr* r = fn_ref(alts[0], loc);
     if (alts.size() > 1) overload_refs_[r] = std::move(alts);
+    if (partial) partial_refs_[r] = {given, std::move(fits)};
     return r;
 }
 

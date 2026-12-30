@@ -297,7 +297,14 @@ Func* Parser::template_ref_for(Func* ph, Type* fty, SrcLoc loc, bool must) {
           String(interner().name(ph->name)), Types::display(fty));
 }
 
-Func* Parser::specialization_of_type(const Vec<TemplateDef*>& tds, Type* fty, SrcLoc loc, const Vec<TArg>* given) {
+// Whether the pointer to member type `member` has the const, volatile and reference qualifiers of the non-static `f`.
+bool Parser::object_param_fits(const Func* f, const Type* member) {
+    return !f->is_static && ((member->pcv & Type::cv_const) != 0) == f->const_method
+        && ((member->pcv & Type::cv_volatile) != 0) == f->vol_method && member->mref == f->ref_qual;
+}
+
+Func* Parser::specialization_of_type(const Vec<TemplateDef*>& tds, Type* fty, SrcLoc loc, const Vec<TArg>* given,
+                                     const Type* member) {
     Vec<Expr*> args;
     for (Type* p : fty->params) {
         Type* t = p->kind == TypeKind::Ref && p->pcv ? Types::qual(p->base, p->base->cv | p->pcv) : unref(p);
@@ -316,9 +323,15 @@ Func* Parser::specialization_of_type(const Vec<TemplateDef*>& tds, Type* fty, Sr
             Type* pat = td->pattern;
             if (!pat || pat->kind != TypeKind::Func || !pat->base) continue;
             if (!deduce_funcaddr(td, fty, bound) || (td->constraints() && !check_constraints(td, bound))) continue;
+            auto kept = [&](usize i) {
+                return i >= bound.size() || td->params[i].is_pack || !(*given)[i].ty || same_type((*given)[i].ty, bound[i].ty);
+            };
+            bool as_given = true;
+            for (usize i = 0; given && i < given->size() && i < td->params.size() && as_given; ++i) as_given = kept(i);
+            if (!as_given) continue;
             f = instantiate_func(td, bound);
         }
-        if (f && func_has_type(f, fty) && !contains(found, f)) found.push_back(f);
+        if (f && func_has_type(f, fty) && (!member || object_param_fits(f, member)) && !contains(found, f)) found.push_back(f);
     }
     Func* best = nullptr;
     for (Func* f : found)
@@ -340,6 +353,9 @@ bool Parser::better_specialization(Func* x, Func* y) {
 
 Func* Parser::target_overload(const Expr* e, Type* fty) {
     if (template_refs_.contains(e->fn)) return template_ref_for(e->fn, fty, e->loc, false);
+    auto p = partial_refs_.find(e);
+    if (p != partial_refs_.end() && p->second.tds.size() > 1)
+        if (Func* f = specialization_of_type(p->second.tds, fty, e->loc, &p->second.given)) return f;
     if (auto it = overload_refs_.find(e); it != overload_refs_.end()) {
         Func* best = nullptr;
         for (Func* f : it->second)
@@ -348,8 +364,7 @@ Func* Parser::target_overload(const Expr* e, Type* fty) {
     }
     for (Func* f = e->fn; f; f = f->next_overload)
         if (func_has_type(f, fty)) return f;
-    if (auto p = partial_refs_.find(e); p != partial_refs_.end())
-        return specialization_of_type({e->fn->inst_of}, fty, e->loc, &p->second);
+    if (p != partial_refs_.end()) return specialization_of_type(p->second.tds, fty, e->loc, &p->second.given);
     auto it = mixed_refs_.find(e);
     return it == mixed_refs_.end() ? nullptr : specialization_of_type(it->second, fty, e->loc);
 }
@@ -580,14 +595,22 @@ Expr* Parser::member_pointer_at(SrcLoc loc) {
         pos_ = targs_at;
         Vec<TArg> bound = parse_template_arg_list(tds[0], &tds);
         if (is(Tok::LParen)) return rewound(start);
+        if (Expr* r = std::ranges::all_of(tds, [](const TemplateDef* t) { return t->is_static; })
+                ? static_member_template_ref(tds, bound, loc) : nullptr) {
+            if (!template_refs_.contains(r->fn) && !overload_refs_.contains(r) && !partial_refs_.contains(r)) use(r->fn);
+            return addr_of(r);
+        }
         Vec<Func*> insts;
+        Vec<TemplateDef*> fits;
+        bool partial = false;
         for (TemplateDef* td : tds) {
             bool pack = !td->params.empty() && td->params.back().is_pack;
 #if FTLC_CUDA
-            if ((bound.size() > td->params.size() && !pack) || !given_args_fit(td, bound)) continue;
-#else
-            if (bound.size() > td->params.size() && !pack) continue;
+            if (!given_args_fit(td, bound)) continue;
 #endif
+            if (!arg_kinds_fit(td, bound)) continue;
+            partial |= bound.size() < td->params.size() || pack;
+            if (!td->is_static) fits.push_back(td);
             Func* fi = nullptr;
             if (!softly([&] {
                     Vec<TArg> targs = bound.size() < td->params.size() || pack ? template_args(td, bound) : bound;
@@ -606,7 +629,13 @@ Expr* Parser::member_pointer_at(SrcLoc loc) {
         }
         if (!insts.empty()) {
             Expr* r = member_fn_pointer(insts[0], cls, loc);
-            if (insts.size() > 1) mfp_overloads_[r] = {cls, std::move(insts)};
+            if (partial) mfp_overloads_[r] = {cls, std::move(insts), m, std::move(bound), std::move(fits)};
+            else if (insts.size() > 1) mfp_overloads_[r] = {cls, std::move(insts)};
+            return r;
+        }
+        if (!fits.empty()) {
+            Expr* r = int_lit(0, member_ptr_type(cls, func(void_type, {}, false), false), loc);
+            mfp_overloads_[r] = {cls, {}, m, std::move(bound), std::move(fits)};
             return r;
         }
         StringView mn = interner().name(m);
@@ -758,13 +787,16 @@ Func* Parser::member_fn_overload_for(Expr* e, Type* to) {
     auto it = mfp_overloads_.find(e);
     if (it == mfp_overloads_.end()) return nullptr;
     Type* want = to->base;
+    Type* fty = func(want->base, ThinVec<Type*>(want->params.begin() + 1, want->params.end()), want->variadic);
+    fty->nx = want->nx;
+    if (const auto& tds = it->second.tds; !tds.empty())
+        return specialization_of_type(tds, fty, e->loc, &it->second.given, to);
     for (Func* f : it->second.all) {
         usize vis = f->ty->params.size() - f->hidden;
         if (f->is_static || vis + 1 != want->params.size() || f->ty->variadic != want->variadic
             || (want->nx && (settle_nx(f), !f->is_noexcept)))
             continue;
-        if (((to->pcv & Type::cv_const) != 0) != f->const_method || ((to->pcv & Type::cv_volatile) != 0) != f->vol_method || to->mref != f->ref_qual)
-            continue;
+        if (!object_param_fits(f, to)) continue;
         bool ok = true;
         for (usize i = 0; i < vis && ok; ++i) ok = same_type_cv(f->ty->params[f->hidden + i], want->params[i + 1]);
         if (!ok) continue;
@@ -774,15 +806,11 @@ Func* Parser::member_fn_overload_for(Expr* e, Type* to) {
     Type* cls = it->second.cls;
     u32 name = it->second.all.empty() ? it->second.name : it->second.all[0]->method;
     if (!name || !cls || !cls->is_struct()) return nullptr;
-    Type* fty = func(want->base, ThinVec<Type*>(want->params.begin() + 1, want->params.end()), want->variadic);
-    fty->nx = want->nx;
     Func* best = nullptr;
     for (TemplateDef* td : member_templates_named(cls->sd, name)) {
         Func* f = nullptr;
         softly([&] { return (f = specialization_of_type({td}, fty, e->loc)) != nullptr; });
-        if (!f || f->is_static || ((to->pcv & Type::cv_const) != 0) != f->const_method
-            || ((to->pcv & Type::cv_volatile) != 0) != f->vol_method || to->mref != f->ref_qual)
-            continue;
+        if (!f || !object_param_fits(f, to)) continue;
         deduce_ret_now(f);
         if (!best || better_specialization(f, best)) best = f;
     }
