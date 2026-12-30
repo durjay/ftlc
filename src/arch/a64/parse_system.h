@@ -31,7 +31,7 @@ Stmt* Parser::a64_crc_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<A
     const AsmOperand& out = outs[0];
     bool tied = out.con == "+r";
     if (!tied && out.con != "=r" && out.con != "=&r") return nullptr;
-    auto fits = [](Type* ty) { return (ty->is_integer() || ty->is_ptr()) && !is_i128(ty) && !ty->bitw; };
+    auto fits = [this](Type* ty) { return (ty->is_integer() || ty->is_ptr()) && !is_i128(ty) && !ty->bitw; };
     const AsmOperand* same = tied ? &out : nullptr; // whose value the output's register holds at the start
     Vec<StringView> names = {out.name};
     for (const AsmOperand& o : ins) {
