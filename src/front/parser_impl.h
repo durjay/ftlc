@@ -953,6 +953,55 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<Func*, Function<void()>> late_lambdas_;
     UnorderedMap<Func*, ThinVec<PlainPair<u32, TArg>>> lambda_dflt_bindings_;
     Vec<Type*> poly_classes_;
+    // With -fnumber-file, numbers from earlier builds: they no longer follow from the position in a list.
+    struct Numbers {
+        UnorderedMap<String, i64> kept;
+        Vec<Pair<String, i64>> order;
+        UnorderedMap<String, u32> seen;
+        UnorderedSet<String> old, shared;
+        Vec<Type*> callables;
+        Vec<u64> text;
+        UnorderedMap<const StructDef*, u64> local_text;
+        UnorderedMap<const Func*, String> args;
+        UnorderedMap<String, const void*> lambda_in;
+        Vec<String> twins;
+        UnorderedSet<const Type*> local_enums;
+        usize units = 0;
+        Type* field_of = nullptr;
+        bool naming = false;
+        UnorderedMap<i64, Type*> classes;
+        UnorderedMap<i64, Func*> funcs;
+        Vec<i64> func_ids;
+        i64 next_class = 1, next_sub = -2, next_func = 0, next_callable = 1;
+    };
+    Unique<Numbers> numbers_;
+    void read_numbers();
+    void write_numbers();
+    i64 number_of(String key, i64& next, int step = 1);
+    String numbered_name(Type* cls);
+    String numbered_name(Func* f);
+    String numbered_lambda(usize at);
+    String numbered_use(u32 sym);
+    String numbered_text(const StructDef* sd);
+    void hash_declarations();
+    String numbered_unit(SrcLoc at);
+    String numbered_type(const Type* t);
+    String numbered_arg(const TArg& a);
+    String numbered_scope();
+    void number_args(const Func* f, const ThinVec<PlainPair<u32, TArg>>& args);
+    String numbered_template(const TemplateDef* td);
+    String numbered_layout(Type* cls);
+    static String number_key(const String& s);
+    String numbered_file(u32 ns, SrcLoc at);
+    bool keep_numbered(usize& from);
+    i64& callable_id(Type* cls);
+    Type* class_of_id(i64 id) const {
+        if (numbers_) [[unlikely]] {
+            auto it = numbers_->classes.find(id);
+            return it != numbers_->classes.end() ? it->second : nullptr;
+        }
+        return id >= 1 && u64(id) <= poly_classes_.size() ? poly_classes_[usize(id - 1)] : nullptr;
+    }
     usize poly_unit_start_ = 0;
     bool unit_member_defs_ = false;
     UnorderedSet<const Func*> unit_end_made_;
@@ -4097,8 +4146,12 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<Func*, i64> unevaluated_func_ids_;
     Vec<Func*> func_by_id_;
 #endif
-    static constexpr i64 first_func_id = 16;
+    static constexpr i64 first_func_id = 16, last_func_id = 0x10000;
     Func* func_of_id(i64 id) const {
+        if (numbers_) [[unlikely]] {
+            auto it = numbers_->funcs.find(id);
+            return it != numbers_->funcs.end() ? it->second : nullptr;
+        }
         u64 k = u64(id - first_func_id);
 #if FTLC_CUDA
         if (k < func_by_id_.size()) return func_by_id_[k];

@@ -2405,9 +2405,9 @@ struct ConstEval {
         if (vcalls.empty()) vcalls.resize(eval_hit_slots);
         VCall& hit = vcalls[eval_hit_slot(f) ^ (usize(cid) & (eval_hit_slots - 1))];
         if (hit.f == f && hit.cid == cid) return self += hit.delta, hit.impl;
-        bool known = cid >= 1 && u64(cid) <= p->poly_classes_.size();
-        if (cid < -1 || (known && p->poly_classes_[cid - 1]->sd->poly_repeat)) [[unlikely]] {
-            Type* c = known ? p->poly_classes_[cid - 1] : nullptr;
+        Type* known = p->class_of_id(cid);
+        if (cid < -1 || (known && known->sd->poly_repeat)) [[unlikely]] {
+            Type* c = known;
             for (const Parser::SubId& s : p->sub_ids_)
                 if (s.id == cid) c = s.cls;
             if (!c || (c->sd != base->sd && !p->is_base_of(base, c, nullptr))) return nullptr;
@@ -2423,8 +2423,8 @@ struct ConstEval {
                 }
             return nullptr;
         }
-        if (cid < 1 || u64(cid) > p->poly_classes_.size()) return nullptr;
-        Type* c = p->poly_classes_[cid - 1];
+        if (!known) return nullptr;
+        Type* c = known;
         if (c->sd->class_id != cid || (c->sd != base->sd && !p->is_base_of(base, c, nullptr))) return nullptr;
         Func* impl = p->final_overrider(c, f);
         if (!impl || impl->is_pure) return impl ? pure_call(impl) : nullptr;

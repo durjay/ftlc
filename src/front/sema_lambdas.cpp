@@ -281,9 +281,10 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     st->sd = arena().make<StructDef>();
 #if FTLC_CUDA
     const bool by_place = Cuda::on() && !in_runtime();
-    st->sd->name = interner().intern("__lambda" + (by_place ? cuda_lambda_id(loc) : std::to_string(lambda_counter_++)));
+    st->sd->name = interner().intern(numbers_ ? numbered_lambda(pos_ - 1)
+                                            : "__lambda" + (by_place ? cuda_lambda_id(loc) : std::to_string(lambda_counter_++)));
 #else
-    st->sd->name = interner().intern("__lambda" + std::to_string(lambda_counter_++));
+    st->sd->name = interner().intern(numbers_ ? numbered_lambda(pos_ - 1) : "__lambda" + std::to_string(lambda_counter_++));
 #endif
     st->sd->is_closure = true;
     if (tu_main_lines_ && !in_runtime()) st->sd->def_pos = u32(pos_), st->sd->def_unit = u32(tu_count_);

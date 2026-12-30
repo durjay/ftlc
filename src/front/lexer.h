@@ -401,6 +401,8 @@ struct LexOptions {
     u32 defer_line = 0;
     u8 contracts = 0;
     bool fast_maps = false;
+    // The file that keeps the numbers of classes and functions from build to build.
+    String number_file;
 };
 extern LexOptions lex_options;
 #if defined(__linux__) || defined(__APPLE__)

@@ -812,6 +812,7 @@ struct Program {
     Vec<Pair<Var*, u32>> section_vars;
     i64 fn_ids = 0, first_fn_id = 0;
     Vec<Func*> fn_by_id;
+    Vec<i64> fn_numbers;
     UnorderedMap<const Func*, Vec<const Func*>> fn_takers;
     struct WeakInit {
         Var* obj;

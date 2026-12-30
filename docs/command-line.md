@@ -49,6 +49,23 @@ Diagnostics show in the order the command names the sources, and the exit status
 compiling at once takes its own memory. A command that writes other files (`-o` with `-c`, `-MD`, `--fix`,
 `--plugin-out`), reads standard input or names one object twice (`a/x.c b/x.c`) compiles one source at a time.
 
+`-fnumber-file=FILE` keeps the numbers that FTLC gives to classes with virtual functions, to functions whose address is
+taken and to what a `std::function` holds. FTLC reads FILE if it exists, uses the numbers in it again for the same names,
+and adds new names. So objects and pointers from one build stay valid in a later build of a changed program, for example
+in a notebook, and what FILE names counts as used if the program still has it. What the later program does not have is
+not called: a virtual call reaches the base class, and a `std::function` throws `std::bad_function_call`.
+
+- A class must have the same layout.
+- A lambda or local class is the same one if the text of the function or class around it is the same up to its end, for
+  the same template arguments. If only what a name in it stands for changed, such as the value of a constant, it uses the
+  new meaning. A lambda in a member initializer is in the program when an object of the class is made.
+- An instance of a template must be used in the later program. `std::make_shared<T>` makes one: without it the last owner
+  does not destroy the object.
+- Unnamed classes and enums, templates with a local enum or the address of a variable or member as argument, `static`
+  functions of a header that several source files include, and two entities with one name get new numbers in every build.
+
+Give the option when linking, and do not run two builds with the same FILE at once. The build cache is not used.
+
 `-g` adds debug information. On x86-64 Linux at `-O0`, gdb stops at a function or a `file:line`, `bt` shows
 names and lines, and locals, arguments and class members print; library types such as `std::string` show their
 raw fields.

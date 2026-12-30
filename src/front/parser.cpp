@@ -57,6 +57,7 @@ void Parser::link_statics_by_name() {
 
 #endif
 Program Parser::run() {
+    read_numbers();
     if (has_exc_) init_exceptions();
     install_diag_context();
     while (peek().kind != Tok::Eof) {
@@ -319,6 +320,8 @@ Program Parser::run() {
 #if FTLC_CUDA
     if (tu_count_ && cxx()) link_functions_by_name();
 #endif
+    if (numbers_) [[unlikely]]
+        for (usize from = 0; keep_numbered(from);) drain_lazy();
     finish_gates();
     if (!fp_cast_sites_.empty()) [[unlikely]]
         warn_fp_casts();
@@ -357,6 +360,11 @@ Program Parser::run() {
 #if FTLC_CUDA
     if (FTLC_CUDA && !func_of_number_.empty()) name_numbers();
 #endif
+    if (numbers_) [[unlikely]] {
+        prog_.fn_ids = numbers_->next_func - 1;
+        prog_.fn_numbers = numbers_->func_ids;
+        write_numbers();
+    }
     return std::move(prog_);
 }
 

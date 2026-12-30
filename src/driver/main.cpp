@@ -1256,6 +1256,9 @@ Options parse_args(int argc, char** argv) {
             usize eq = m.find('=');
             if (eq == String::npos) option_error("'%s': expected OLD=NEW", a.c_str());
             o.macro_prefix_map.push_back({m.substr(0, eq), m.substr(eq + 1)});
+        } else if (a.starts_with("-fnumber-file=")) {
+            Ftl::lex_options.number_file = a.substr(14);
+            if (Ftl::lex_options.number_file.empty()) option_error("'%s': expected a file name", a.c_str());
         } else if (a == "-fno-profile-generate" || a == "-fno-profile-use") {
             if (o.pgo == (a[13] == 'g' ? Options::Pgo::Generate : Options::Pgo::Use)) o.pgo = Options::Pgo::None;
         } else if (a.starts_with("-fprofile-generate") || a.starts_with("-fprofile-use")) {
@@ -4515,6 +4518,7 @@ int main_on_large_stack(int argc, char** argv) {
     if (wp.source_dep_target && opt.deps && opt.input)
         opt.dep_target = make_quote(source_stem(opt.input) + ".o");
     BuildCache::Config cache_cfg = BuildCache::config(cache_flag);
+    if (!Ftl::lex_options.number_file.empty()) cache_cfg.enabled = false;
     Hash128 key, pack_key, related[2];
     if (cache_cfg.enabled && cache_key(opt, argc, argv, cache_cfg, key, pack_key, &related)) {
         static CacheSession session;

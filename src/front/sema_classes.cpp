@@ -5310,6 +5310,8 @@ Func* Parser::first_pure(Type* t) {
 }
 
 void Parser::finish_class(Type* st) {
+    if (numbers_ && st->sd->local_fn && pos_ >= user_start_ && pos_ - user_start_ < numbers_->text.size()) [[unlikely]]
+        numbers_->local_text[st->sd] = numbers_->text[pos_ - user_start_];
     StructDef* sd = st->sd;
     if (sd->polymorphic) {
         for (const BaseSpec& b : sd->bases) sd->has_pure_virtual |= b.ty->sd->has_pure_virtual;
@@ -5454,6 +5456,12 @@ void Parser::finish_class(Type* st) {
                 }
         poly_classes_.push_back(st);
         sd->class_id = i32(poly_classes_.size());
+        if (numbers_) [[unlikely]] {
+            sd->class_id = i32(number_of("class " + numbered_layout(st) + numbered_name(st), numbers_->next_class));
+            numbers_->classes[sd->class_id] = st;
+            if (numbers_->old.contains(number_key("class " + numbered_layout(st) + numbered_name(st))) && !sd->has_objects)
+                sd->has_objects = true, object_classes_.push_back(sd);
+        }
         assign_sub_ids(st);
     }
     for (Func* m : sd->methods) {
@@ -5520,6 +5528,407 @@ static Vec<Pair<Type*, u32>> poly_subobjects(Type* c) {
     return out;
 }
 
+void Parser::read_numbers() {
+    if (lex_options.number_file.empty()) return;
+    numbers_ = std::make_unique<Numbers>();
+    numbers_->next_func = first_func_id;
+    hash_declarations();
+    String text;
+    if (!read_regular_file(lex_options.number_file, text)) return;
+    UnorderedSet<String> used;
+    // One line for each number: "5 class A".
+    for (StringView in = text; !in.empty();) {
+        usize nl = min(in.find('\n'), in.size());
+        StringView line = in.substr(0, nl);
+        in.remove_prefix(min(nl + 1, in.size()));
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        usize sp = min(line.find(' '), line.size());
+        i64 id = std::strtoll(String(line.substr(0, sp)).c_str(), nullptr, 10);
+        String key(line.substr(min(sp + 1, line.size())));
+        bool cls = key.starts_with("class "), sub = key.starts_with("base "), call = key.starts_with("callable ");
+        bool ok = sub ? id <= -2 && id > INT_MIN
+            : cls || call ? id >= 1 && id < INT_MAX / 4
+                          : key.starts_with("function ") && id >= first_func_id && id < last_func_id;
+        if (!ok) fatal("'{}' is not a file written by -fnumber-file: '{}'", lex_options.number_file, line);
+        if (!used.insert(key.substr(0, key.find(' ')) + std::to_string(id)).second || numbers_->kept.contains(key))
+            fatal("'{}' has two entries for the same number or name: '{}'", lex_options.number_file, line);
+        i64& next = cls ? numbers_->next_class : sub ? numbers_->next_sub : call ? numbers_->next_callable : numbers_->next_func;
+        next = sub ? min(next, id - 1) : max(next, id + 1);
+        numbers_->order.push_back({key, id});
+        numbers_->kept[key] = id;
+        if (!key.ends_with(" ?")) numbers_->old.insert(key);
+    }
+}
+
+void Parser::write_numbers() {
+    if (!numbers_) return;
+    if (numbers_->next_func > last_func_id)
+        fatal("'{}' has no numbers left for functions: start a new file", lex_options.number_file);
+    String out;
+    // A number whose name is not unique is never used again: the last one of each kind says where to go on.
+    OrderedMap<String, i64> lost;
+    for (const auto& [key, id] : numbers_->order) {
+        if (!key.ends_with(" ?") && !numbers_->shared.contains(key)
+            && none_of(numbers_->twins, [&](const String& t) { return key.contains(t); })) {
+            out += std::to_string(id) + " " + key + "\n";
+            continue;
+        }
+        auto [it, fresh] = lost.try_emplace(key.substr(0, key.find(' ')), id);
+        if (!fresh) it->second = id < 0 ? min(it->second, id) : max(it->second, id);
+    }
+    for (const auto& [kind, id] : lost) out += std::to_string(id) + " " + kind + " ?\n";
+    String path = lex_options.number_file;
+    if (char* real = ::realpath(path.c_str(), nullptr)) path = real, std::free(real);
+    if (write_file_atomically(path, out)) fatal("cannot write '{}'", lex_options.number_file);
+}
+
+// The source file, for what only that file can name.
+String Parser::numbered_file(u32 ns, SrcLoc at) {
+    for (; ns; ns = nss_[ns].parent)
+        if (StringView n = nss_[ns].sym ? interner().name(nss_[ns].sym) : StringView(); n.empty() || n[0] == '(') {
+            String file;
+            presumed_line_file(at, &file);
+            return numbered_unit(at) + " in " + file;
+        }
+    return {};
+}
+
+// Several source files can include one header: its entities are then not told apart.
+String Parser::numbered_unit(SrcLoc at) { return numbers_->units > 1 && !in_tu_main(at) ? "@" : ""; }
+
+// '@' stands for what cannot be told from another in a later build.
+String Parser::numbered_type(const Type* t) {
+    if (t->kind != TypeKind::TParam) return mangle_plain(const_cast<Type*>(t));
+    if (!t->pack || t->count == Type::unknown_count) {
+        if (!t->pack) return "@";
+        String s = "{";
+        for (Type* e : t->params) {
+            TArg a(e);
+            if (e->kind == TypeKind::Void && e->tmpl) a = {}, a.u_tt = e->tmpl, a.which = TArg::Tt;
+            else if (e->ntv) a = TArg(nullptr, e->count, e->nt_obj()), a.vty = e->base ? e->base : int_type, a.vph = e->vph, a.ref = e->nt_ref;
+            if (Func* f = e->nt_fn()) a.set_fn(f);
+            s += numbered_arg(a) + ",";
+        }
+        return s + "}";
+    }
+    return "@";
+}
+
+String Parser::numbered_arg(const TArg& a) {
+    if (const Var* o = a.obj()) {
+        if (a.ref || !o->crelocs().empty()) return "@";
+        String s = mangle_plain(o->ty) + "=";
+        for (u8 c : o->data()) s += "0123456789abcdef"[c >> 4], s += "0123456789abcdef"[c & 15];
+        return s;
+    }
+    if (a.fn()) return numbered_name(a.fn());
+    if (a.tt()) return numbered_template(a.tt());
+    if (a.ty) return numbered_type(a.ty);
+    if (a.vty && a.vty->kind == TypeKind::Ptr && !a.vty->mem_of && !a.vph && !a.value) return mangle_plain(a.vty) + "=0";
+    return a.vph || (a.vty && (a.vty->mem_of || a.vty->is_ptr())) ? "@" : (a.vty ? mangle_plain(a.vty) : String()) + "=" + std::to_string(a.value);
+}
+
+void Parser::number_args(const Func* f, const ThinVec<PlainPair<u32, TArg>>& args) {
+    if (!numbers_) return;
+    Override naming(numbers_->naming, true);
+    String s = "<";
+    for (auto& [sym, a] : args) s += numbered_arg(a) + ";";
+    numbers_->args[f] = s + ">";
+}
+
+String Parser::numbered_template(const TemplateDef* td) {
+    String s = String(interner().name(td->name));
+    if (td->owner) {
+        Override naming(numbers_->naming, true);
+        s = (td->owner->is_struct() && td->owner->sd ? numbered_name(td->owner) : mangle_plain(td->owner)) + "::" + s;
+    }
+    for (u32 ns = td->ns; ns; ns = nss_[ns].parent) s = String(nss_[ns].sym ? interner().name(nss_[ns].sym) : "") + "::" + s;
+    return std::to_string(s.size()) + s;
+}
+
+String Parser::numbered_name(Type* cls) {
+    StructDef* sd = cls->sd;
+    if (sd->is_closure) return String(interner().name(sd->name));
+    Override naming(numbers_->naming, true);
+    // Types::display can show the name of an alias, which depends on what came first.
+    String s = String(sd->fn_wrapper ? "function" : interner().name(sd->tmpl ? sd->tmpl->name : sd->name)) + (sd->local_fn ? " of " + numbered_name(sd->local_fn) + numbered_text(sd) : " " + mangle_plain(cls));
+    if (!sd->methods.empty()) s += numbered_file(sd->ns, sd->methods[0]->loc);
+    return s;
+}
+
+String Parser::numbered_name(Func* f) {
+    Override naming(numbers_->naming, true);
+    String s = f->cls ? numbered_name(f->cls) + "::" : String();
+    if (f->inst_of) {
+        auto it = numbers_->args.find(f);
+        s += numbered_template(f->inst_of) + (it == numbers_->args.end() ? String("@") : it->second);
+    } else s += interner().name(f->name);
+    s += "(";
+    for (usize i = f->hidden; i < f->ty->params.size(); ++i) s += mangle_plain(f->ty->params[i]);
+    s += String(f->ty->variadic ? "z)" : ")") + String(f->const_method ? " const" : "") + (f->vol_method ? " volatile" : "")
+        + (f->ref_qual == 1 ? " &" : f->ref_qual ? " &&" : "");
+    if (!(f->attrs & FnAttr::Internal) || f->cls) return s + numbered_file(f->ns, f->loc);
+    String file;
+    presumed_line_file(f->loc, &file);
+    return s + numbered_unit(f->loc) + " in " + file;
+}
+
+// An object of an earlier build has the layout it was made with.
+String Parser::numbered_layout(Type* cls) {
+    Override naming(numbers_->naming, true);
+    String s = std::to_string(cls->size);
+    for (const BaseSpec& b : cls->sd->bases) s += "b" + std::to_string(b.offset) + mangle_plain(b.ty);
+    for (const Field& f : cls->sd->fields) {
+        s += "f" + std::to_string(f.offset) + mangle_plain(f.ty);
+        if (f.ty->is_struct() && f.ty->sd && f.ty->sd->is_closure) s += numbered_layout(f.ty);
+    }
+    return std::to_string(fnv1a(s) >> 32) + " ";
+}
+
+// For each token of the program, a hash of its declaration at namespace scope up to there.
+void Parser::hash_declarations() {
+    Vec<u64>& text = numbers_->text;
+    Vec<bool> open;
+    u64 h = fnv_seed;
+    usize first = user_start_;
+    for (usize k = user_start_; k < toks_.size(); ++k) {
+        const Token& t = toks_[k];
+        bool outside = none_of(open, [](bool ns) { return !ns; }), ends = false;
+        h = fnv1a(std::to_string(int(t.kind)) + " " + std::to_string(int(t.suffix)) + " ", h);
+        if (t.kind == Tok::Ident) h = fnv1a(interner().name(t.sym), h);
+        else if (t.kind == Tok::StrLit) h = fnv1a(lx_.strings[t.str], h);
+        else if (t.kind == Tok::IntLit || t.kind == Tok::CharLit || t.kind == Tok::FloatLit) h = fnv1a(std::to_string(t.ival), h);
+        text.push_back(h);
+        if (t.kind == Tok::LBrace) {
+            bool ns = outside && k > first
+                && (toks_[first].kind == Tok::KwNamespace
+                    || (toks_[first].kind == Tok::KwInline && toks_[first + 1].kind == Tok::KwNamespace)
+                    || (toks_[k - 1].kind == Tok::StrLit && toks_[first].kind == Tok::KwExtern && first + 2 == k));
+            open.push_back(ns), ends = ns;
+        } else if (t.kind == Tok::LParen || t.kind == Tok::LBrack) open.push_back(false);
+        else if ((t.kind == Tok::RBrace || t.kind == Tok::RParen || t.kind == Tok::RBrack) && !open.empty()) {
+            bool ns = open.back();
+            open.pop_back();
+            const Token& next = toks_[min(k + 1, toks_.size() - 1)];
+            // "struct A {} a;" and "f() try {} catch (...) {}" go on.
+            ends = ns
+                || (t.kind == Tok::RBrace && none_of(open, [](bool n) { return !n; }) && toks_[first].kind != Tok::KwStruct
+                    && toks_[first].kind != Tok::KwClass && !(next.kind == Tok::Ident && next.sym == S_catch));
+        } else if (t.kind == Tok::Ident && t.sym == sym_tu_end_) open.clear(), ends = true, ++numbers_->units;
+        else ends = t.kind == Tok::Semi && outside;
+        if (ends) h = fnv_seed, first = k + 1;
+    }
+}
+
+String Parser::numbered_text(const StructDef* sd) {
+    auto it = numbers_->local_text.find(sd);
+    return it == numbers_->local_text.end() ? String("@") : " " + std::to_string(it->second);
+}
+
+// What a name in a lambda means. One of the same declaration is part of the text.
+String Parser::numbered_use(u32 sym) {
+    const Entry* e = lookup(sym);
+    if (!e) return {};
+    String s = std::to_string(int(e->kind));
+    Override naming(numbers_->naming, true);
+    auto type = [&](Type* t) {
+        return !t || (t->is_struct() && t->sd && t->sd->local_fn) ? String() : t->is_struct() && t->sd ? numbered_name(t) : mangle_plain(t);
+    };
+    if (e->kind == EntryKind::EnumConst) s += "=" + std::to_string(e->value);
+    if (e->depth) return {};
+    for (u32 ns = e->ns; ns; ns = nss_[ns].parent) s += "/" + String(nss_[ns].sym ? interner().name(nss_[ns].sym) : "");
+    if (e->kind == EntryKind::Type) return s + type(static_cast<Type*>(e->p));
+    if (e->kind == EntryKind::Var) return s + type(static_cast<Var*>(e->p)->ty);
+    if (e->kind == EntryKind::Template) return s + numbered_template(static_cast<TemplateDef*>(e->p));
+    if (e->kind == EntryKind::Func)
+        for (u32 ns = static_cast<Func*>(e->p)->ns; ns; ns = nss_[ns].parent)
+            s += "/" + String(nss_[ns].sym ? interner().name(nss_[ns].sym) : "");
+    return s;
+}
+
+// The types and template arguments that the text around a lambda stands for in this instance.
+String Parser::numbered_scope() {
+    String s;
+    Override naming(numbers_->naming, true);
+    for (u32 d = max<u32>(floor_, 1); d <= depth(); ++d)
+        for (usize i = 0; i < scopes_[d].size(); ++i) {
+            const Entry* e = lookup(scopes_[d][i]);
+            if (!e || e->depth != d) continue;
+            TArg a;
+            if (e->kind == EntryKind::Type) a.ty = static_cast<Type*>(e->p);
+            else if (e->kind == EntryKind::Template) a.u_tt = static_cast<TemplateDef*>(e->p), a.which = TArg::Tt;
+            else if (e->kind == EntryKind::EnumConst) {
+                s += "=" + std::to_string(e->value) + ";";
+                continue;
+            } else if (e->kind == EntryKind::Var && static_cast<Var*>(e->p)->global) {
+                a.set_obj(static_cast<Var*>(e->p)), a.ref = e->value;
+                // A static variable of the function is part of the text.
+                if (!a.ref && !interner().name(a.u_obj->name).starts_with("__nttp")) continue;
+            } else if (e->kind == EntryKind::Func && !static_cast<Func*>(e->p)->cls && !e->member) a.set_fn(static_cast<Func*>(e->p));
+            else continue;
+            // A class that is not complete yet is part of the text, too.
+            if (a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->local_fn && !a.ty->sd->complete) continue;
+            s += numbered_arg(a) + ";";
+        }
+    return s;
+}
+
+// A lambda has no name. The text of its declaration up to its end, the class or function that it is in and what the
+// names in it mean stand for it.
+String Parser::numbered_lambda(usize at) {
+    Func* fn = fn_ == global_init_ ? nullptr : fn_;
+    Type* in = fn && fn->cls && fn->cls->sd->is_closure ? nullptr : numbers_->field_of ? numbers_->field_of : fn ? nullptr : cur_class_;
+    String own = in && in->sd ? numbered_name(in) : fn ? numbered_name(fn) : String();
+    if (!in && !fn) {
+        for (u32 ns = cur_ns_; ns; ns = nss_[ns].parent) own += String(nss_[ns].sym ? interner().name(nss_[ns].sym) : "") + "::";
+        presumed_line_file(toks_[at].loc(), &own);
+        own += numbered_unit(toks_[at].loc());
+    }
+    own += numbered_scope();
+    usize capture_end = closer(at), end = capture_end;
+    while (toks_[end].kind != Tok::LBrace && toks_[end].kind != Tok::Eof) {
+        if (toks_[end].kind == Tok::LParen) end = closer(end);
+        if (toks_[end].kind != Tok::Eof) ++end;
+    }
+    end = closer(end);
+    // A name that the lambda certainly declares itself does not depend on what is outside.
+    UnorderedSet<u32> mine;
+    auto kind = [&](usize k) { return toks_[k].kind; };
+    for (usize k = at + 1; k < end; ++k) {
+        if (kind(k) == Tok::KwAuto) {
+            usize b = k + 1;
+            while (kind(b) == Tok::Amp || kind(b) == Tok::AmpAmp) ++b;
+            if (kind(b) == Tok::LBrack)
+                for (++b; kind(b) == Tok::Ident || kind(b) == Tok::Comma; ++b)
+                    if (kind(b) == Tok::Ident) mine.insert(toks_[b].sym);
+        }
+        if (kind(k) != Tok::Ident) continue;
+        usize p = k - 1;
+        while (p > at && (kind(p) == Tok::Star || kind(p) == Tok::Amp || kind(p) == Tok::AmpAmp)) --p;
+        Tok t = kind(p), after = kind(k + 1);
+        bool basic = t == Tok::KwAuto || t == Tok::KwInt || t == Tok::KwChar || t == Tok::KwBool || t == Tok::KwLong || t == Tok::KwShort
+            || t == Tok::KwUnsigned || t == Tok::KwSigned || t == Tok::KwFloat || t == Tok::KwDouble;
+        bool head = (t == Tok::KwStruct || t == Tok::KwClass) && p + 1 == k
+            && (after == Tok::LBrace || after == Tok::Colon || after == Tok::Comma || after == Tok::Gt);
+        bool capture = k < capture_end && after == Tok::Assign;
+        if (basic || head || capture) mine.insert(toks_[k].sym);
+    }
+    for (usize k = at; k < end; ++k) {
+        Tok b = kind(k - 1);
+        usize p = kind(k) == Tok::LBrack && (k == at || (b != Tok::Ident && b != Tok::RParen && b != Tok::RBrack)) ? closer(k) + 1 : 0;
+        if (!p || kind(p) != Tok::LParen) continue;
+        bool named = false;
+        for (usize q = p + 1, e = closer(p); q < e; ++q) {
+            if (kind(q) == Tok::LParen || kind(q) == Tok::LBrack || kind(q) == Tok::LBrace) q = closer(q);
+            else if (kind(q) == Tok::Comma) named = false;
+            else if (Tok a = kind(q + 1), c = kind(q - 1); !named && (a == Tok::Assign || a == Tok::Comma || a == Tok::RParen)) {
+                named = true;
+                if (kind(q) == Tok::Ident && c != Tok::LParen && c != Tok::Comma && c != Tok::KwConst && c != Tok::ColonColon && c != Tok::Lt)
+                    mine.insert(toks_[q].sym);
+            }
+        }
+    }
+    bool user = at >= user_start_ && end - user_start_ < numbers_->text.size();
+    u64 h = fnv1a(own + " " + std::to_string(user ? numbers_->text[end - user_start_] : 0));
+    bool lost = own.contains('@');
+    for (usize k = at; k <= end; ++k)
+        if (Tok b = kind(k - 1); kind(k) == Tok::Ident && b != Tok::Dot && b != Tok::Arrow && b != Tok::ColonColon && !mine.contains(toks_[k].sym)) {
+            String use = number_key(numbered_use(toks_[k].sym));
+            lost |= use.contains('@');
+            h = fnv1a(use + ";", h);
+        }
+    // One that cannot be told from another in a later build is marked with '@'.
+    // The same lambda can be read again, such as a member initializer. Another one with the same name is not told apart.
+    String same = "__lambda_" + std::to_string(h) + "_";
+    const void* around = in ? static_cast<const void*>(in->sd) : fn;
+    auto [it, fresh] = numbers_->lambda_in.try_emplace(same, around);
+    if (!fresh && !lost && (!around || it->second != around)) {
+        lost = true;
+        if (!contains(numbers_->twins, same)) {
+            numbers_->twins.push_back(same);
+            if (any_of(numbers_->old, [&](const String& k) { return k.contains(same); }))
+                diag_driver_message(false, "-fnumber-file: this program has two lambdas that are not told apart: what an earlier "
+                                           "build saved for one of them may reach the other");
+        }
+    }
+    String name = lost ? "__lambda_@" + std::to_string(lambda_counter_++) : "__lambda_" + std::to_string(h);
+    return name + "_" + std::to_string(++numbers_->seen[name]);
+}
+
+// Names can hold a running index, for an unnamed namespace or a variable, and any character of a template argument.
+String Parser::number_key(const String& s) {
+    String r;
+    for (usize i = 0; i < s.size(); ++i) {
+        if (s[i] == '(' && (s.compare(i, 3, "(tu") == 0 || s.compare(i, 10, "(anonymous") == 0)) {
+            usize e = s.find(')', i);
+            if (e != String::npos) {
+                r += "{anonymous}", i = e;
+                continue;
+            }
+        }
+        if (s[i] == '\n' || s[i] == '\r' || s[i] == '\\') r += s[i] == '\n' ? "\\n" : s[i] == '\r' ? "\\r" : "\\\\";
+        else r += s[i];
+    }
+    return r;
+}
+
+i64 Parser::number_of(String key, i64& next, int step) {
+    key = number_key(key);
+    String lost = key.substr(0, key.find(' ')) + " ?";
+    // Nothing here tells one unnamed class, or one variable as a template argument, from another.
+    auto member_value = [&] {
+        for (usize at = 0; (at = key.find("::*", at)) != String::npos; ++at)
+            for (usize k = at; k + 1 < key.size() && key[k] != ',' && key[k] != '>'; ++k)
+                if (key[k] == ':' && key[k + 1] >= '0' && key[k + 1] <= '9') return true;
+        return false;
+    };
+    if (key.contains("__anon_struct") || key.contains('@') || member_value()) key = lost;
+    if (key != lost && numbers_->seen[key]++) {
+        if (numbers_->shared.insert(key).second && numbers_->old.contains(key))
+            diag_driver_message(false, "-fnumber-file: this program has two entities '" + key.substr(key.find(' ') + 1)
+                                           + "': what an earlier build saved for one of them may reach the other");
+        key = lost;
+    }
+    if (key != lost)
+        if (auto it = numbers_->kept.find(key); it != numbers_->kept.end()) return it->second;
+    i64 id = next;
+    next += step;
+    if (key != lost) numbers_->kept[key] = id;
+    numbers_->order.push_back({key, id});
+    return id;
+}
+
+// An earlier build may have saved an object or a pointer that this program does not make itself.
+bool Parser::keep_numbered(usize& from) {
+    bool any = false;
+    if (!numbers_ || numbers_->old.empty()) return false;
+    for (; from < prog_.funcs.size(); ++from) {
+        Func* f = prog_.funcs[from];
+        if (f->constexpr_kind == 3) continue;
+        // What only a use makes from a template may not be valid in this program.
+        if (!f->body && (!f->lazy || f->inst_of || f->tmpl_inst || f->req_unsat || f->ineligible || f->req_pos
+                         || (f->cls && (f->cls->sd->tmpl || in_class_instance(f->cls)))))
+            continue;
+        if (f->method == S_operator_call && f->cls && !callable_ids_.contains(f->cls->sd)
+            && numbers_->old.contains(number_key("callable " + numbered_layout(f->cls) + numbered_name(f->cls))))
+            callable_id(f->cls), numbers_->callables.push_back(f->cls), any = true;
+        if (func_ids_.contains(f) || !numbers_->old.contains(number_key("function " + numbered_name(f)))) continue;
+        func_id(f, f->cls && !f->is_static ? member_fn_type(f, f->cls)->base : visible_func_type(f));
+        use(f);
+        any = true;
+    }
+    Vec<Type*> wrappers;
+    for (auto& [key, w] : fn_wrappers_)
+        if (w && w->sd) wrappers.push_back(w);
+    for (Type* c : numbers_->callables)
+        for (Type* w : wrappers) {
+            if (contains(wrapper_users_[wrap_key(w->base)], c) || !wrapper_accepts(w, c)) continue;
+            wrapper_users_[wrap_key(w->base)].push_back(c);
+            any = true;
+        }
+    return any;
+}
+
 void Parser::assign_sub_ids(Type* c) {
     StructDef* sd = c->sd;
     int poly_bases = 0;
@@ -5538,7 +5947,12 @@ void Parser::assign_sub_ids(Type* c) {
     }
     if (words.empty()) return;
     sd->poly_repeat = true;
-    for (u32 w : words) sub_ids_.push_back({c, w, -i32(sub_ids_.size()) - 2});
+    for (u32 w : words) {
+        i32 id = -i32(sub_ids_.size()) - 2;
+        if (numbers_) [[unlikely]]
+            id = i32(number_of("base " + std::to_string(w) + " " + numbered_layout(c) + numbered_name(c), numbers_->next_sub, -1));
+        sub_ids_.push_back({c, w, id});
+    }
 }
 
 i32 Parser::word_class_id(Type* cls, u32 word) {
@@ -9269,6 +9683,11 @@ String Parser::mangle_plain(Type* t) {
 #endif
     if (t->cv) return String(t->cv & Type::cv_volatile ? "V" : "") + (t->cv & Type::cv_const ? "K" : "") + mangle_plain(t->unq);
     if (t->chr) return t->chr == 1 ? "Du" : t->chr == 2 ? "Ds" : t->chr == 3 ? "Di" : "w";
+    if (numbers_ && numbers_->naming) [[unlikely]] {
+        if (t->is_struct() && t->sd && t->sd->local_fn && !t->sd->is_closure) return "Z" + numbered_name(t) + "E";
+        if (const EnumDef* d = t->is_enum ? enum_def(t) : nullptr; t->is_enum && (!d || d->anon || d->key.empty() || numbers_->local_enums.contains(t)))
+            return "@";
+    }
     if (t->is_enum)
 #if FTLC_CUDA
         if (const EnumDef* d = enum_def(t); d && !d->key.empty() && (!d->anon || !d->typedef_name.empty())) {
@@ -9317,6 +9736,7 @@ String Parser::mangle_plain(Type* t) {
             String r = String(t->pcv & Type::cv_volatile ? "V" : "") + (t->pcv & Type::cv_const ? "K" : "")
                 + (f->nx ? "DoF" : "F") + mangle_plain(f->base);
             for (usize i = 1; i < f->params.size(); ++i) r += mangle_plain(f->params[i]);
+            if (numbers_ && numbers_->naming) r += f->mref == 1 || t->mref == 1 ? "R" : f->mref || t->mref ? "O" : "";
 #if FTLC_CUDA
             r += f->variadic ? "z" : f->params.size() <= 1 ? "v" : "";
             return "M" + mangle_plain(t->mem_of) + r + String(ref_qualifier(t)) + "E";
@@ -9361,6 +9781,8 @@ String Parser::mangle_plain(Type* t) {
             String r = (t->nx ? "DoF" : "F") + mangle_plain(t->base);
 #endif
             for (Type* p : t->params) r += mangle_plain(p);
+            if (numbers_ && numbers_->naming)
+                r += String(t->fn_const ? "K" : "") + (t->fn_vol ? "V" : "") + (t->mref == 1 ? "R" : t->mref ? "O" : "");
 #if FTLC_CUDA
             return r + (t->variadic ? "z" : t->params.empty() ? "v" : "") + String(ref_qualifier(t)) + "E";
 #else
@@ -9521,6 +9943,10 @@ String Parser::mangle_plain(Type* t) {
                 };
                 for (auto& b : t->sd->primary_args.empty() ? t->sd->bindings : t->sd->primary_args) {
                     const TArg& a = b.second;
+                    if (numbers_ && numbers_->naming) [[unlikely]] {
+                        r += numbered_arg(a) + ";";
+                        continue;
+                    }
                     if (a.ty && a.ty->kind == TypeKind::TParam && a.ty->pack && a.ty->count == Type::unknown_count) {
                         r += "J";
                         for (Type* e : a.ty->params) r += e->ntv ? literal(e->base, e->count) : mangle_plain(e);
@@ -10036,8 +10462,7 @@ void Parser::list_poly_bases() {
 Vec<Type*> Parser::poly_family(Type* t) {
     list_poly_bases();
     Vec<Type*> r;
-    if (i32 id = t->sd->class_id; id > 0 && usize(id) <= poly_classes_.size() && poly_classes_[id - 1]->sd == t->sd)
-        r.push_back(poly_classes_[id - 1]);
+    if (Type* c = class_of_id(t->sd->class_id); c && c->sd == t->sd) r.push_back(c);
     if (auto it = poly_bases_.find(t->sd); it != poly_bases_.end())
         r.insert(r.end(), it->second.derived.begin(), it->second.derived.end());
     return r;
@@ -11005,8 +11430,10 @@ Expr* Parser::field_init(const Field& f, Type* cls) {
     FieldInitAt sv_at = exchange(field_init_at_, {&f, f.init_pos, initializer_end(f.init_pos)});
     push_scope();
     field_init_depth_ = depth();
+    Type* sv_of = numbers_ ? exchange(numbers_->field_of, cls ? cls : fn_ ? fn_->cls : nullptr) : nullptr;
     Expr* e = initializer();
     if (!is(Tok::Comma)) expect(Tok::Semi);
+    if (numbers_) numbers_->field_of = sv_of;
     pop_scope();
     field_init_depth_ = sv_depth, field_init_at_ = sv_at;
     leave_site(sv);

@@ -2093,6 +2093,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         d.key = std::move(key), d.ns = owner ? owner->ns : cur_ns_, d.lib = in_runtime(), ++enum_count_;
         for (Type* c : {cur_class_, body_class_})
             if (owner && !d.cls && c && c->is_struct() && c->sd == owner) d.cls = c;
+        if (numbers_ && fn_ && !owner) numbers_->local_enums.insert(t);
         return t;
     };
     auto c_tag = [&](Type* t) {
@@ -7593,6 +7594,11 @@ void Parser::top_level() {
                         Cuda::kernel_symbols[f] = cuda_symbol(f), Cuda::kernel_units[f] = static_cast<u32>(tu_count_);
                     }
 #endif
+                    if (numbers_) [[unlikely]] {
+                        ThinVec<PlainPair<u32, TArg>> b;
+                        pair_params(td->params, template_args(td, spec_args_), b);
+                        number_args(f, b);
+                    }
                     if (td->deleted) kept_specs_.insert(f);
                     if (any_of(f->defaults, [](u32 d) { return d != 0; })) {
                         ThinVec<PlainPair<u32, TArg>> b;

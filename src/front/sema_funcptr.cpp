@@ -160,6 +160,19 @@ String Parser::wrap_key(Type* fty) {
     return sig_key(fty) + (fty->fn_const ? " const" : "") + (fty->mref == 2 ? "&&" : "") + (fty->nx ? " noexcept" : "");
 }
 
+i64& Parser::callable_id(Type* cls) {
+    bool inline_bits = inline_callable(cls);
+    i64& cid = callable_ids_[cls->sd];
+    if (!cid) {
+        i64 n = i64(callable_ids_.size());
+        if (numbers_) [[unlikely]]
+            n = number_of("callable " + numbered_layout(cls) + numbered_name(cls), numbers_->next_callable);
+        cid = 2 * n + !inline_bits;
+        callables_.push_back(cls);
+    }
+    return cid;
+}
+
 i64 Parser::func_id(Func* f, Type* sig) {
     f = same_entity(f);
     if (!unevaluated()) f->address_used = true;
@@ -178,13 +191,19 @@ i64 Parser::func_id(Func* f, Type* sig) {
 #else
         id = first_func_id + i64(func_by_id_.size());
 #endif
+        if (numbers_) [[unlikely]] {
+            i64 kept = number_of("function " + numbered_name(f), numbers_->next_func);
+            func_ids_[f] = kept;
+            numbers_->funcs[kept] = f;
+            numbers_->func_ids.push_back(kept);
+        }
         func_by_id_.push_back(f);
         addr_taken_[sig_key(view != f ? visible_func_type(f) : sig)].push_back(f);
 #if FTLC_CUDA
         if (Cuda::on() && launched_by_address(f)) use(f);
 #endif
     }
-    i64 r = id;
+    i64 r = func_ids_[f];
     if (view != f && func_ids_.try_emplace(view, r).second) addr_taken_[sig_key(sig)].push_back(view);
     return r;
 }
@@ -1399,11 +1418,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
     } else if (c->ty->is_class()) {
         Type* cls = Types::unqual(c->ty);
         bool inline_bits = inline_callable(cls);
-        i64& cid = callable_ids_[cls->sd];
-        if (!cid) {
-            cid = 2 * i64(callable_ids_.size()) + !inline_bits;
-            callables_.push_back(cls);
-        }
+        i64 cid = callable_id(cls);
         if (is_rvalue(c)) c->xvalue = true;
         id = int_lit(-cid, long_type, loc);
         if (inline_bits) {

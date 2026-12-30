@@ -610,7 +610,7 @@ class Lowerer {
             });
         };
         for (usize k = 0; k < prog.fn_by_id.size(); ++k)
-            if (out.contains(prog.fn_by_id[k]) && !idle(prog.fn_by_id[k])) ids[prog.first_fn_id + i64(k)] = prog.fn_by_id[k];
+            if (out.contains(prog.fn_by_id[k]) && !idle(prog.fn_by_id[k])) ids[prog.fn_numbers.empty() ? prog.first_fn_id + i64(k) : prog.fn_numbers[k]] = prog.fn_by_id[k];
 #if FTLC_CUDA
         for (const auto& [number, g] : prog.fn_by_number)
             if (out.contains(g.f) && !idle(g.f)) ids[number] = g.f;

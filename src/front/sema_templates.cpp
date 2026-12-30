@@ -8177,6 +8177,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             f->constexpr_kind = 1;
         trailing_ret_ = false;
         while (is_ident(S_override) || is_ident(S_final)) next();
+        number_args(f, b);
         f->lazy = arena().make<LazyBody>(pos_, params, std::move(b));
         if (td->deleted && interner().name(f->method).starts_with("operator ")) deleted_convs_.insert(f);
         f->inst_depth = inst_depth;
@@ -8275,6 +8276,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     usize def_contracts = exchange(last_contracts_, 0);
     if (decl_contracts) [[unlikely]] declare_contracts(f, decl_contracts, decl_params, false, std::move(decl_bindings));
     if (def_contracts) [[unlikely]] declare_contracts(f, def_contracts, params, td->def != nullptr, b);
+    number_args(f, b);
     f->lazy = arena().make<LazyBody>(pos_, params, std::move(b));
     prog_.funcs.push_back(f);
     f->inst_depth = inst_depth;
