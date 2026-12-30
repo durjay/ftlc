@@ -7608,8 +7608,9 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
     if (src->ty->is_class() && src->ty->sd != cls->sd) {
         if (cls->is_struct() && is_base_of(cls, src->ty, nullptr)) check_base_access(cls, src->ty, loc);
         bool rv = cxx() && is_rvalue(src);
+        Type* base = obj_const(src) ? Types::qual(cls, Type::cv_const) : cls;
         Expr* p = upcast(addr_of(materialize(src)), cls, true);
-        src = un(ExprKind::Deref, cls, p);
+        src = un(ExprKind::Deref, base, p);
         src->xvalue = rv;
     }
     bool xv = src->xvalue || comma_last(src)->xvalue, mv = xv && !obj_const(src);
