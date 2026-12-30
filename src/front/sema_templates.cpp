@@ -6642,7 +6642,6 @@ usize Parser::defining_base(const TemplateDef* td) const {
 }
 
 Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& key) {
-    Override no_lambda(lambda_auto_types_, nullptr);
     static const u32 make_seq_sym = interner().intern("__ftl_make_seq");
     if (td->runtime && args.size() == 2 && args[0].ty && !args[1].ty && td->name == make_seq_sym) {
         const Entry* e = std_entry(interner().intern("integer_sequence"));

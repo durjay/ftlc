@@ -1120,7 +1120,6 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     lambda_auto_types_ = &atys;
     lambda_auto_lvalues_ = &lvalues;
     lambda_auto_arrays_ = &arrays;
-    lambda_auto_index_ = 0;
     Vec<Var*> params;
     trailing_ret_ = false;
     explicit_this_ = nullptr;
@@ -1171,9 +1170,6 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     u8 decl_cv = fty->base == auto_ref_ret_ || fty->base == auto_ret_ ? last_ret_cv_ : 0;
     bool lam_strict = fty->kind == TypeKind::Func && fty->nx && last_noexcept_strict_;
     bool decl_nx = last_noexcept_, decl_nx_spec = last_noexcept_spec_;
-    lambda_auto_types_ = nullptr;
-    lambda_auto_lvalues_ = nullptr;
-    lambda_auto_arrays_ = nullptr;
     u32 self_name = 0;
     Type* self_ty = nullptr;
     Var* self_var = nullptr;
@@ -1333,9 +1329,6 @@ Type* Parser::lambda_sig_type(GenericLambda* g, TemplateDef* sig, Vec<Var*>& par
         ph->pack = sig->params[i].is_pack;
         declare(sig->params[i].sym, EntryKind::Type, ph, 0, {});
     }
-    lambda_auto_types_ = nullptr;
-    lambda_auto_lvalues_ = nullptr;
-    lambda_auto_arrays_ = nullptr;
     Type* pat = nullptr;
     {
         Override pattern(in_pattern_, true);

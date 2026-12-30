@@ -4406,6 +4406,10 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                                             [](const Token& t) { return t.kind == Tok::Ellipsis; });
         int abbrev_idx = 0;
         usize list_at = pos_ - 1;
+        const Vec<Type*>* auto_types = exchange(lambda_auto_types_, nullptr);
+        const Vec<u8>* auto_lvalues = lambda_auto_lvalues_;
+        const Vec<Type*>* auto_arrays = lambda_auto_arrays_;
+        usize auto_index = 0;
         Vec<u32> packs;
         auto brackets = [&] {
             for (usize k = pos_, d = 1; d && toks_[k].kind != Tok::Eof; ++k) {
@@ -4485,7 +4489,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 cxx() && params && is_ident(S_this) && peek(1).kind != Tok::Comma && peek(1).kind != Tok::RParen;
             if (explicit_this) next();
             param_from = pos_;
-            if (any_ell && (!lambda_auto_types_ || none_of_auto(param_from))) {
+            if (any_ell && (!auto_types || none_of_auto(param_from))) {
                 auto [ell, e, scan_end] = param_ellipsis();
                 if (ell) {
                     PatternPacks pp;
@@ -4502,8 +4506,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                     if (np == 0 || (np > 0 && !bare())) {
                         u32 ename = toks_[ell + 1].kind == Tok::Ident ? toks_[ell + 1].sym : 0;
                         if (ename && params) packs.push_back(ename);
-                        if (lambda_auto_types_) lambda_auto_index_ += usize(np);
-                        Override nested(lambda_auto_types_, nullptr);
+                        if (auto_types) auto_index += usize(np);
                         for (int i = 0; i < np; ++i) {
                             u8 ecv;
                             usize rmark = renamed_toks_.size();
@@ -4522,7 +4525,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
             DeclSpec ds = decl_spec();
             bool trailing_here = false;
             bool invented = ds.is_auto && !auto_trailing_return(pos_);
-            if (invented && !lambda_auto_types_) {
+            if (invented && !auto_types) {
                 String invented_name = "__auto_";
                 if (!lambda_lists_.empty() && lambda_lists_.contains(list_at)) invented_name += "l" + std::to_string(list_at) + "_";
                 if (Type* t = typedef_named(interner().intern(invented_name + std::to_string(abbrev_idx++)))) {
@@ -4542,8 +4545,8 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                     }
                 }
             }
-            if (invented && lambda_auto_types_ && lambda_auto_index_ < lambda_auto_types_->size()) {
-                bool forwarding = !ds.is_const && is(Tok::AmpAmp) && lambda_auto_lvalues_;
+            if (invented && auto_types && auto_index < auto_types->size()) {
+                bool forwarding = !ds.is_const && is(Tok::AmpAmp) && auto_lvalues;
                 auto satisfies = [&](Type* at) {
                     usize c = param_from;
                     while (toks_[c].kind == Tok::KwConst) ++c;
@@ -4572,7 +4575,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                     stars += peek(k - pos_).kind == Tok::Star, ++k;
                 if (peek(k - pos_).kind == Tok::Ellipsis) {
                     ThinVec<Type*> rest(
-                        lambda_auto_types_->begin() + lambda_auto_index_, lambda_auto_types_->end()
+                        auto_types->begin() + auto_index, auto_types->end()
                     );
                     for (Type*& r : rest)
                         for (usize n = 0; n < stars; ++n)
@@ -4580,8 +4583,8 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                             else if (r->kind == TypeKind::Array || r->is_ptr()) r = r->is_ptr() ? pointee(r) : r->base;
                     bool amp = is(Tok::Amp);
                     for (usize j = 0; j < rest.size(); ++j) {
-                        Type* arr = lambda_auto_arrays_ ? (*lambda_auto_arrays_)[lambda_auto_index_ + j] : nullptr;
-                        u8 lvf = lambda_auto_lvalues_ ? (*lambda_auto_lvalues_)[lambda_auto_index_ + j] : 0;
+                        Type* arr = auto_arrays ? (*auto_arrays)[auto_index + j] : nullptr;
+                        u8 lvf = auto_lvalues ? (*auto_lvalues)[auto_index + j] : 0;
                         if (lvf & 8) fatal(peek().loc(), "no matching call to the lambda: 'auto' from a braced list");
                         if ((lvf & 2) && !arr && !ds.is_const && (amp || forwarding))
                             rest[j] = Types::qual(rest[j], rest[j]->cv | Type::cv_const);
@@ -4593,10 +4596,10 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                     }
                     ds.ty = make_pack(std::move(rest));
                     pack_types_ = true;
-                    lambda_auto_index_ = lambda_auto_types_->size() - 1;
+                    auto_index = auto_types->size() - 1;
                 } else {
-                    Type* at = (*lambda_auto_types_)[lambda_auto_index_];
-                    Type* arr = lambda_auto_arrays_ ? (*lambda_auto_arrays_)[lambda_auto_index_] : nullptr;
+                    Type* at = (*auto_types)[auto_index];
+                    Type* arr = auto_arrays ? (*auto_arrays)[auto_index] : nullptr;
                     if (arr && (is(Tok::Amp) || forwarding))
                         at = arr;
                     if (arr && arr->kind == TypeKind::Array && is(Tok::LParen)
@@ -4618,11 +4621,11 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                     if (at->mem_of && at->base->kind != TypeKind::Func && is(Tok::Ident)
                         && peek(1).kind == Tok::ColonColon && peek(2).kind == Tok::Star)
                         at = at->base;
-                    u8 lvf = lambda_auto_lvalues_ ? (*lambda_auto_lvalues_)[lambda_auto_index_] : 0;
+                    u8 lvf = auto_lvalues ? (*auto_lvalues)[auto_index] : 0;
                     if (lvf & 8) fatal(peek().loc(), "no matching call to the lambda: 'auto' from a braced list");
                     if (is(Tok::Amp) && !ds.is_const && !arr && !(lvf & 3) && at->kind != TypeKind::Ref && (soft_depth || sfinae_))
                         fatal(peek().loc(), "no matching call to the lambda: 'auto&' of an rvalue");
-                    if ((lvf & 2) && !arr && !ds.is_const && at == (*lambda_auto_types_)[lambda_auto_index_]
+                    if ((lvf & 2) && !arr && !ds.is_const && at == (*auto_types)[auto_index]
                         && (is(Tok::Amp) || forwarding))
                         at = Types::qual(at, at->cv | Type::cv_const);
                     if ((lvf & 4) && (is(Tok::Amp) || forwarding)) at = Types::qual(at, at->cv | Type::cv_volatile);
@@ -4630,7 +4633,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                     if (forwarding && arr && (lvf & 16)) ds.ty->rref = true;
                     satisfies(forwarding ? ds.ty : at);
                 }
-            } else if (invented && lambda_auto_types_ && lambda_auto_index_ == lambda_auto_types_->size()) {
+            } else if (invented && auto_types && auto_index == auto_types->size()) {
                 usize k = pos_;
                 while (peek(k - pos_).kind == Tok::Amp || peek(k - pos_).kind == Tok::AmpAmp
                        || peek(k - pos_).kind == Tok::KwConst || peek(k - pos_).kind == Tok::Star)
@@ -4638,20 +4641,15 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 if (peek(k - pos_).kind == Tok::Ellipsis) {
                     ds.ty = make_pack({});
                     pack_types_ = true;
-                    lambda_auto_index_ = lambda_auto_types_->size() - 1;
+                    auto_index = auto_types->size() - 1;
                 }
             }
-            if (lambda_auto_types_) ++lambda_auto_index_;
+            if (auto_types) ++auto_index;
             u32 pname = 0;
             saw_ellipsis_ = false;
             bool c_pconst = !cxx() && c_declares_const(pos_, ds.is_const);
             param_declarator_ = true;
-            Type* pt;
-            if (!lambda_auto_types_) pt = declarator(ds, &pname, nullptr);
-            else {
-                Override nested(lambda_auto_types_, nullptr);
-                pt = declarator(ds, &pname, nullptr);
-            }
+            Type* pt = declarator(ds, &pname, nullptr);
             if (trailing_here) abbrev_trailing_ = nullptr;
             param_declarator_ = false;
             if (contract_words_ && last_contracts_) [[unlikely]]

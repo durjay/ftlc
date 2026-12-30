@@ -4020,7 +4020,6 @@ class Parser : TokenCursor, ParseState, SoftState {
     void exc_current_body();
     UnorderedMap<StructDef*, GenericLambda*> generic_lambdas_;
     const GenericLambda* coro_self_copy_ = nullptr;
-    usize lambda_auto_index_ = 0;
 #if FTLC_CUDA
     Expr* capture_init(Expr* m, Expr* src, bool by_ref, SrcLoc loc, CopyPart part = {});
 #else
