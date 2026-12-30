@@ -485,10 +485,8 @@ static int __ftl_mac_status(int s) {
   if (low == 127) return (s & 0xff) | __ftl_mac_sig_out(s >> 8 & 0xff) << 8;
   return low ? (s & ~127) | __ftl_mac_sig_out(low) : s;
 }
-static void __ftl_mac_rusage(struct rusage* ru) {
-  __ftl_mac_timevals((long)ru, 2);
-  ru->ru_maxrss /= 1024;
-}
+// ru_maxrss stays in bytes, as programs for macOS expect; Linux counts in units of 1024 bytes.
+static void __ftl_mac_rusage(struct rusage* ru) { __ftl_mac_timevals((long)ru, 2); }
 long __FTL_NR_wait4(long pid, long st, long o, long ru, long, long) {
   int s = 0;
   long r = __ftl_mac_ret(__darwin_wait4((int)pid, &s, (int)(o & 3) | (o & 8 ? 0x10 : 0), (void*)ru));
