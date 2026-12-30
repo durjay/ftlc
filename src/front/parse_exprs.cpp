@@ -94,14 +94,18 @@ void Parser::check_read_only(const Expr* l, const char* what) {
         return;
     }
     if (!l->ty->is_scalar() && !is_sf(l->ty)) {
+        const bool braced = peek().kind == Tok::Assign && peek(1).kind == Tok::LBrace && !in_runtime();
 #if FTLC_CUDA
-        if (sfinae_ && op == Tok::Assign && l->ty->is_struct() && obj_const(l)) {
+        if (((sfinae_ && op == Tok::Assign) || braced) && l->ty->is_struct() && obj_const(l)) {
 #else
-        if (sfinae_ && l->ty->is_struct() && obj_const(l)) {
+        if ((sfinae_ || braced) && l->ty->is_struct() && obj_const(l)) {
 #endif
-            bool const_assign = has_member_template_named(l->ty, S_assign);
-            for (const Func* m : methods_named(l->ty->sd, S_assign)) const_assign |= m->ty->fn_const;
-            if (!const_assign) sfinae_fail_ = true;
+            Vec<Func*> ops;
+            collect_methods(l->ty, S_assign, ops);
+            if (!has_member_template_named(l->ty, S_assign) && none_of(ops, [](const Func* m) { return m->ty->fn_const || m->xobj; })
+                && !sfinae_fails())
+                fatal(l->loc, "cannot call non-const member function 'operator=' on a const '{}'",
+                      Types::display(Types::unqual(l->ty)));
         }
         return;
     }
