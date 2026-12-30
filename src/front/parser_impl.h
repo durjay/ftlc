@@ -4129,6 +4129,9 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedSet<StructDef*> fn_wrapper_types_;
     UnorderedSet<StructDef*> move_only_wrappers_;
     bool wrapper_accepts(Type* w, Type* arg);
+    bool wrapper_takes(Type* w, Expr* c);
+    Type* wrapper_base(Type* cls, u32 name);
+    Expr* wrapper_subobject(Expr* obj, Type* w, bool direct, SrcLoc loc);
     bool generic_closure_converts(Type* cls, Type* fty);
     void check_wrapper_target(Type* wt, Expr* c, SrcLoc loc);
     UnorderedMap<StructDef*, i64> callable_ids_;

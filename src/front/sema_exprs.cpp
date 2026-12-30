@@ -1796,7 +1796,8 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
         return sf_binary(op, l, r, loc);
     if (Expr *w = is_function_wrapper(l->ty) ? l : r, *o = w == l ? r : l; cxx() && (op == ExprKind::Eq || op == ExprKind::Ne)
         && is_function_wrapper(w->ty) && (o->ty->nullp || (o->kind == ExprKind::Int && !o->ival))) {
-        return bin(op, cmp_type(), member(materialize(w), member_off(w->ty, HookId::fn_id), long_type), int_lit(0, long_type));
+        Expr* c = bin(op, cmp_type(), member(materialize(w), member_off(w->ty, HookId::fn_id), long_type), int_lit(0, long_type));
+        return has_effects(o) ? comma(o, c) : c;
     }
     if (cxx() && (op == ExprKind::Shl || op == ExprKind::Shr)
         && l->ty->is_class() && !effect_free(l) && !effect_free(r)) {
@@ -1993,6 +1994,10 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
         if ((cls || enums) && rel && !plain) {
             if (Expr* c = user_operator("operator<=>", {l, r}, loc)) return rewritten_from_three_way(c);
             if (Expr* c = user_operator("operator<=>", {r, l}, loc)) return reversed_three_way(c);
+        }
+        if ((op == ExprKind::Eq || op == ExprKind::Ne) && (l->ty->nullp || r->ty->nullp)) {
+            Expr *o = l->ty->nullp ? l : r, *c = o == l ? r : l;
+            if (Type* w = wrapper_base(c->ty, 0)) return binary(op, wrapper_subobject(c, w, false, loc), o, loc);
         }
         if (Expr* dc = defaulted_compare(op, l, r, loc)) return dc;
         bool sub_const = in_template_code() && (l->kind == ExprKind::Int || r->kind == ExprKind::Int);

@@ -1324,6 +1324,62 @@ bool Parser::inline_callable_now(Type* cls) {
     return trait_value("is_move_constructible", {cls});
 }
 
+bool Parser::wrapper_takes(Type* w, Expr* c) {
+    Vec<Func*> ops;
+    collect_methods(c->ty, S_operator_call, ops);
+    if (!ops.empty() && none_of(ops, [&](const Func* m) {
+            return !m->access && (!m->cls || m->cls->sd == c->ty->sd || public_base(m->cls, c->ty));
+        }))
+        return false;
+    bool lv = lvalue_like(c) && !c->xvalue;
+    return wrapper_accepts(w, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty);
+}
+
+// The std::function that a class inherits the member `name` from, or null if there is none or more than one, or if
+// another member hides it. Without a name, only the base class counts.
+Type* Parser::wrapper_base(Type* cls, u32 name) {
+    if (!cls->is_struct() || (cls->sd->bases.empty() && cls->sd->vbases.empty())) return nullptr;
+    if (name)
+        for (const BaseSpec& b : cls->sd->bases)
+            if (is_function_wrapper(b.ty)) return b.ty;
+    Type* hit = nullptr;
+    bool bad = false;
+    auto walk = [&](auto& self, Type* t) -> void {
+        complete_lazy(t);
+        if (name && (!methods_named(t->sd, name).empty() || !member_templates_named(t->sd, name).empty()
+                     || generic_lambdas_.contains(t->sd) || declares_deleted(t, name))) {
+            bad = true;
+            return;
+        }
+        for (const BaseSpec& b : t->sd->bases) {
+            if (!b.ty->is_struct()) continue;
+            if (!is_function_wrapper(b.ty)) {
+                self(self, b.ty);
+                continue;
+            }
+            bad |= hit && hit->sd != b.ty->sd;
+            hit = b.ty;
+        }
+    };
+    walk(walk, cls);
+    return hit && !bad && base_subobjects(hit, cls) == 1 ? hit : nullptr;
+}
+
+Expr* Parser::wrapper_subobject(Expr* obj, Type* w, bool direct, SrcLoc loc) {
+    if (direct)
+        for (const BaseSpec& b : obj->ty->sd->bases)
+            if (b.ty->sd == w->sd && !b.is_virtual) return base_subobject(obj, b);
+    direct &= std::ranges::contains(obj->ty->sd->bases, w->sd, [](const BaseSpec& b) { return b.ty->sd; });
+    if (!direct)
+        check_base_access(w, obj->ty, loc);
+    if (!direct && obj_vol(obj) && !sfinae_fails(true))
+        fatal(loc, "no matching function for a volatile object of type '{}'", Types::display(obj->ty));
+    bool moved = is_rvalue(obj);
+    Expr* r = deref(upcast(addr_of(materialize(obj)), obj_const(obj) ? Types::qual(w, Type::cv_const) : w, true), loc);
+    r->xvalue = moved;
+    return r;
+}
+
 void Parser::check_wrapper_target(Type* wt, Expr* c, SrcLoc loc) {
     if (!cxx() || c->kind == ExprKind::FuncRef || c->kind == ExprKind::InitList
         || (c->kind == ExprKind::Int && !c->ival) || (c->ty->is_struct() && c->ty->sd == wt->sd))
@@ -1477,7 +1533,7 @@ Expr* Parser::wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc) {
         ? best_conversion(c, cls, false, &amb) : nullptr;
     if (!conv || amb) return c;
     bool lv = lvalue_like(c) && !c->xvalue;
-    if (!wrapper_accepts(cls, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty))
+    if (!wrapper_takes(cls, c))
         return conversion_call(conv, c, loc);
     if (conv->const_method != obj_const(c) || conv->ref_qual == (lv ? 2 : 1)) return c;
     if (conv->inst_of)

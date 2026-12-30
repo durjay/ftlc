@@ -5065,8 +5065,7 @@ Expr* Parser::method_call_impl(Expr* obj, u32 name, Vec<Expr*>& args, SrcLoc loc
     }
     if (cands.empty() && name == S_operator_call && obj->ty->is_struct()) {
         if (is_function_wrapper(obj->ty)) return call_function(obj, args, loc);
-        for (const BaseSpec& b : obj->ty->sd->bases)
-            if (is_function_wrapper(b.ty)) return call_function(base_subobject(obj, b), args, loc);
+        if (Type* w = wrapper_base(obj->ty, S_operator_call)) return call_function(wrapper_subobject(obj, w, true, loc), args, loc);
     }
     if (cands.empty()) {
         if (sfinae_fails()) return int_lit(0, int_type, loc);

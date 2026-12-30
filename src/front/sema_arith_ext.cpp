@@ -1236,9 +1236,9 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         if (expl && to->kind == TypeKind::Bool && is_function_wrapper(e->ty))
             return bin(ExprKind::Ne, bool_type, member(materialize(e), member_off(e->ty, HookId::fn_id), long_type), int_lit(0, long_type));
         if (Expr* c = user_conversion(e, to, expl)) return c;
-        if (expl && to->kind == TypeKind::Bool && e->ty->is_struct())
-            for (const BaseSpec& b : e->ty->sd->bases)
-                if (is_function_wrapper(b.ty)) return cast_full(base_subobject(materialize(e), b), to, expl);
+        if (expl && to->kind == TypeKind::Bool)
+            if (Type* w = wrapper_base(e->ty, conversion_name(to)))
+                return cast_full(wrapper_subobject(materialize(e), w, true, e->loc), to, expl);
     }
     if (to->kind == TypeKind::Void) return un(ExprKind::Cast, to, e);
     if (Expr* c = class_conversion(e, to)) return c;
@@ -1580,9 +1580,8 @@ Expr* Parser::condition(Expr* e) {
         if (is_function_wrapper(e->ty))
             return bin(ExprKind::Ne, cmp_type(), member(materialize(e), member_off(e->ty, HookId::fn_id), long_type), int_lit(0, long_type));
         if (Expr* c = user_conversion(e, bool_type, true)) return c;
-        if (e->ty->is_struct())
-            for (const BaseSpec& b : e->ty->sd->bases)
-                if (is_function_wrapper(b.ty)) return condition(base_subobject(materialize(e), b));
+        if (Type* w = wrapper_base(e->ty, conversion_name(bool_type)))
+            return condition(wrapper_subobject(materialize(e), w, true, e->loc));
         if (is_captureless(e->ty)) return comma(e, int_lit(1, int_type, e->loc));
     }
     if (scoped_enum_operand(e))

@@ -758,7 +758,7 @@ Expr* Parser::construct(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc, Init
     Expr* r = nullptr;
     Expr* a = args.size() == 1 && cxx() && obj && k == InitKind::Direct ? args[0] : nullptr;
     bool from_cls = a && a->ty->is_class() && a->ty->sd != cls->sd && !is_base_of(cls, a->ty, nullptr);
-    bool cf = from_cls && has_conversion_to(a, cls);
+    bool cf = from_cls && has_conversion_to(a, cls) && !(is_function_wrapper(cls) && !in_runtime() && wrapper_takes(cls, a));
     auto exact = [&](Func* m) {
         return m->is_ctor && m->ty->params.size() > m->hidden
             && conv_seq(m, m->ty->params[m->hidden], a, false).kind == ConvSeq::Standard;
