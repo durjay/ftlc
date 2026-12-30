@@ -5,6 +5,9 @@
 #include <cstdlib>
 #include <new>
 #include <functional>
+#include <typeinfo>
+#include <csignal>
+#include <csetjmp>
 #ifdef CELL2
 struct New { virtual int n() { return 77; } virtual ~New() = default; }; int fresh(int x) { return -x; } int (*volatile ff)(int) = fresh;
 std::function<int(int)> fl = [](int x) { return x - 1000; };
@@ -12,6 +15,24 @@ void other() { struct Local { virtual int l() { return -1; } }; Local l; Local* 
 #endif
 struct Shape { virtual int area() { return 0; } virtual ~Shape() = default; };
 struct Square : Shape { int s; Square(int s) : s(s) {} int area() override { return s * s; } };
+// Changes its layout, so an old object has a number that no class of the second program has.
+struct Grown : Shape {
+#ifdef CELL2
+  long extra = 5;
+#endif
+  int area() override { return 3; } };
+struct Mid : Shape { int in; Mid() { in = area(); } int area() override { return 4; } }; struct Leaf : Mid { int area() override { return 5; } };
+jmp_buf stop;
+template <class F> bool stops(F f) { std::signal(SIGABRT, [](int) { longjmp(stop, 1); }); bool r = setjmp(stop); if (!r) f(); std::signal(SIGABRT, SIG_DFL); return r; }
+#ifndef CELL2
+int gone(int x) { return x; } struct Has { int k = 2; int gone(int x) { return x; } };
+#else
+struct Has { int k = 2; int here(int x) { return x + k; } };
+#endif
+// Only the first program calls these members and makes a Cond<long>.
+struct Unused { Shape* local(void* p) { struct Loc : Shape { int area() override { return 21; } }; return new (p) Loc; }
+  std::function<int(int)> fn() { return [](int x) { return x + 30; }; } };
+template <class T> struct Cond : Shape { int area() override { return 22; } };
 struct L { virtual int l() { return 1; } int a = 5; }; struct R { virtual int r() { return 2; } int b = 6; };
 struct LR : L, R { int r() override { return a * b; } };
 int twice(int x) { return 2 * x; }
@@ -20,12 +41,12 @@ std::function<int(int)> adder() { return [](int x) { return x + 3; }; }
 struct Up { static int k() { return 1; } std::function<int(int)> f = [](int x) { return x + k(); }; };
 struct Down { static int k() { return -1; } std::function<int(int)> f = [](int x) { return x + k(); }; };
 struct Maker { template <int M> std::function<int(int)> make() { constexpr int k = M; return [](int x) { return x + k; }; } };
-struct State { alignas(8) char fn[6][sizeof(std::function<int(int)>)]; alignas(8) char sq[sizeof(Square)]; alignas(8) char lr[sizeof(LR)]; int (*f)(int); int (Shape::*m)(); };
+struct State { alignas(8) char fn[6][sizeof(std::function<int(int)>)]; alignas(8) char sq[sizeof(Square)]; alignas(8) char lr[sizeof(LR)]; alignas(8) char gr[64]; int (*f)(int); int (Shape::*m)(); int (*g)(int); int (Has::*hm)(int); alignas(8) char un[3][sizeof(std::function<int(int)>)]; };
 int main(int c, char** v) {
   static State st;
   #ifndef CELL2
   if (c > 1 && v[1][0] == 'w') { new (st.fn[0]) std::function<int(int)>(Add{5}); new (st.fn[1]) std::function<int(int)>(adder()); new (st.fn[2]) std::function<int(int)>(Up().f); new (st.fn[3]) std::function<int(int)>(Down().f);
-    new (st.fn[4]) std::function<int(int)>(Maker().make<1>()); new (st.fn[5]) std::function<int(int)>(Maker().make<2>()); new (st.sq) Square(7); new (st.lr) LR; st.f = twice; st.m = &Shape::area; FILE* o = fopen("number_file.state", "wb"); fwrite(&st, sizeof st, 1, o); fclose(o); return 0; }
+    new (st.fn[4]) std::function<int(int)>(Maker().make<1>()); new (st.fn[5]) std::function<int(int)>(Maker().make<2>()); new (st.sq) Square(7); new (st.lr) LR; new (st.gr) Grown; st.f = twice; st.m = &Shape::area; st.g = gone; st.hm = &Has::gone; Unused().local(st.un[0]); new (st.un[1]) std::function<int(int)>(Unused().fn()); new (st.un[2]) Cond<long>; FILE* o = fopen("number_file.state", "wb"); fwrite(&st, sizeof st, 1, o); fclose(o); return 0; }
 #else
   if (fl(1) != -999 || Maker().make<2>()(1) != 3 || Maker().make<1>()(1) != 2 || Down().f(1) != 0 || Up().f(1) != 2) return 7; other();
   New* volatile n = new New; if (n->n() != 77 || ff(1) != -1) return 9;
@@ -33,6 +54,17 @@ int main(int c, char** v) {
   FILE* i = fopen("number_file.state", "rb"); if (fread(&st, sizeof st, 1, i) != 1) return 8; fclose(i);
   Shape* volatile p = (Shape*)st.sq;
   R* volatile r = (LR*)st.lr;
+#ifdef CELL2
+  Shape* volatile g = (Shape*)st.gr; Leaf leaf; Shape* volatile live = &leaf; Grown now; Shape* volatile gn = &now;
+  if (leaf.in != 4 || live->area() != 5 || dynamic_cast<Grown*>(live) || !dynamic_cast<Grown*>(gn) || dynamic_cast<void*>(live) != live || typeid(*gn) != typeid(Grown)) return 10;
+  if (!stops([&] { g->area(); }) || !stops([&] { g->~Shape(); }) || !stops([&] { if (dynamic_cast<Grown*>(g)) puts("!"); })
+      || !stops([&] { if (dynamic_cast<void*>(g)) puts("!"); }) || !stops([&] { puts(typeid(*g).name()); })) return 11;
+  if constexpr (sizeof(int) == 1) printf("%zu", sizeof(Cond<long>));
+  Shape* volatile lo = (Shape*)st.un[0]; Shape* volatile co = (Cond<long>*)st.un[2];
+  if (lo->area() != 21 || (*(std::function<int(int)>*)st.un[1])(1) != 31 || co->area() != 22) return 13;
+  Has h; int (Has::*volatile hm)(int) = &Has::here;
+  if ((h.*hm)(5) != 7 || !stops([&] { st.g(1); }) || !stops([&] { (h.*st.hm)(1); })) return 12;
+#endif
   return p->area() != 49 || r->r() != 30 || st.f(21) != 42 || (p->*st.m)() != 49
       || (*(std::function<int(int)>*)st.fn[0])(4) != 9 || (*(std::function<int(int)>*)st.fn[1])(4) != 7
       || (*(std::function<int(int)>*)st.fn[2])(4) != 5 || (*(std::function<int(int)>*)st.fn[3])(4) != 3

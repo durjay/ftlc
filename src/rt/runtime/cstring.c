@@ -1558,6 +1558,19 @@ __attribute__((noreturn, cold, noinline)) void __ftl_pure_virtual(void) {
   __builtin_syscall(__FTL_NR_kill, __builtin_syscall(__FTL_NR_getpid), 6L);
   __builtin_syscall(__FTL_NR_exit_group, 134);
 }
+__attribute__((noreturn, cold, noinline)) static void __ftl_unknown_number(const char* what, long id) {
+  char m[96], *p = __ftl_msg_put(m, what, (unsigned long)id, 2);
+  __ftl_msg_put(p, ")\n", 0, 0);
+  __ftl_err_puts(m);
+  abort();
+  __builtin_unreachable();
+}
+__attribute__((noreturn, cold, noinline)) void __ftl_unknown_class(int id) {
+  __ftl_unknown_number("ftlc: use of an object of an unknown class (number ", id);
+}
+__attribute__((noreturn, cold, noinline)) void __ftl_unknown_function(long id) {
+  __ftl_unknown_number("ftlc: call through a pointer to an unknown function (number ", id);
+}
 __attribute__((noreturn, cold, noinline)) void __chk_fail(void) {
   __ftl_err_puts("*** buffer overflow detected ***: terminated\n");
   abort();

@@ -5457,9 +5457,9 @@ void Parser::finish_class(Type* st) {
         poly_classes_.push_back(st);
         sd->class_id = i32(poly_classes_.size());
         if (numbers_) [[unlikely]] {
-            sd->class_id = i32(number_of("class " + numbered_layout(st) + numbered_name(st), numbers_->next_class));
+            sd->class_id = i32(number_of("class " + numbered_layout(st) + numbered_name(st) + numbered_maker(sd), numbers_->next_class));
             numbers_->classes[sd->class_id] = st;
-            if (numbers_->old.contains(number_key("class " + numbered_layout(st) + numbered_name(st))) && !sd->has_objects)
+            if (kept_class(sd) && !sd->has_objects)
                 sd->has_objects = true, object_classes_.push_back(sd);
         }
         assign_sub_ids(st);
@@ -5556,7 +5556,10 @@ void Parser::read_numbers() {
         next = sub ? min(next, id - 1) : max(next, id + 1);
         numbers_->order.push_back({key, id});
         numbers_->kept[key] = id;
-        if (!key.ends_with(" ?")) numbers_->old.insert(key);
+        if (key.ends_with(" ?")) continue;
+        numbers_->old.insert(key);
+        if (cls) numbers_->old_classes.insert(id);
+        if (usize at = key.rfind(maker_mark); at != String::npos) numbers_->makers.insert(key.substr(at + maker_mark.size()));
     }
 }
 
@@ -5898,6 +5901,16 @@ i64 Parser::number_of(String key, i64& next, int step) {
     return id;
 }
 
+// The member function that a lambda or local class is in: a later program finds it there if nothing uses the function.
+String Parser::numbered_maker(const StructDef* sd) {
+    auto around = [](const StructDef* s) { return !s ? nullptr : s->is_closure ? s->closure_of : s->local_fn; };
+    Func* f = around(sd);
+    while (f && f->cls && around(f->cls->sd)) f = around(f->cls->sd);
+    if (!f || !f->cls || f->inst_of || f->tmpl_inst || f->cls->sd->tmpl || in_class_instance(f->cls)) return {};
+    String name = numbered_name(f);
+    return name.contains('@') || name.contains("__anon_struct") || name.contains("::*") ? String() : String(maker_mark) + name;
+}
+
 // An earlier build may have saved an object or a pointer that this program does not make itself.
 bool Parser::keep_numbered(usize& from) {
     bool any = false;
@@ -5909,8 +5922,11 @@ bool Parser::keep_numbered(usize& from) {
         if (!f->body && (!f->lazy || f->inst_of || f->tmpl_inst || f->req_unsat || f->ineligible || f->req_pos
                          || (f->cls && (f->cls->sd->tmpl || in_class_instance(f->cls)))))
             continue;
+        // An earlier build made a lambda or an object of a local class in it.
+        if (f->lazy && !f->body && !f->queued && f->cls && !f->runtime && !numbers_->makers.empty()
+            && numbers_->makers.contains(number_key(numbered_name(f)))) use(f), any = true;
         if (f->method == S_operator_call && f->cls && !callable_ids_.contains(f->cls->sd)
-            && numbers_->old.contains(number_key("callable " + numbered_layout(f->cls) + numbered_name(f->cls))))
+            && numbers_->old.contains(number_key("callable " + numbered_layout(f->cls) + numbered_name(f->cls) + numbered_maker(f->cls->sd))))
             callable_id(f->cls), numbers_->callables.push_back(f->cls), any = true;
         if (func_ids_.contains(f) || !numbers_->old.contains(number_key("function " + numbered_name(f)))) continue;
         func_id(f, f->cls && !f->is_static ? member_fn_type(f, f->cls)->base : visible_func_type(f));
@@ -9404,15 +9420,25 @@ Expr* Parser::rebase(Type* c, Type* from, Var* p, u32 at, u32 io, SrcLoc loc) {
     return bin(ExprKind::Add, long_type, vb, int_lit(io - ri->offset, long_type));
 }
 
+Expr* Parser::unknown_class(Expr* id, SrcLoc loc) { return call(rt("__ftl_unknown_class"), {id}, loc); }
+
+Expr* Parser::check_class(Expr* id, SrcLoc loc) {
+    if (!numbers_->check) numbers_->check = class_id_func("__ftl_check_class", void_type);
+    use(numbers_->check);
+    return call(numbers_->check, {id}, loc);
+}
+
 void Parser::build_dispatcher(Func* f, Func* d) {
     SrcLoc loc = f->loc;
     Override in_d(fn_, d);
     d->locals.resize(d->params.size());
     Var* self = d->params[f->hidden - 1];
-    Expr* self_e = var_node(self, self->ty, loc);
     Type* base = f->cls;
     Stmt* sw = mk_stmt(StmtKind::Switch, loc);
-    sw->expr = member(un(ExprKind::Deref, base, self_e), base->sd->cid_offset, int_type);
+    auto class_word = [&] {
+        return member(un(ExprKind::Deref, base, var_node(self, self->ty, loc)), base->sd->cid_offset, int_type);
+    };
+    sw->expr = class_word();
     Stmt* body = mk_stmt(StmtKind::Block, loc);
     bool sret = f->ty->base->is_aggregate();
     auto adjust = [&](Func* impl, Type* c, u32 at, u32 io) -> Expr* {
@@ -9442,6 +9468,7 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         if (cls->sd != impl->cls->sd) is_base_of(impl->cls, cls, &off_i);
         return call_adj(impl, adjust(impl, cls, off_f, off_i));
     };
+    auto pure_call = [&] { return expr_stmt(call(rt("__ftl_pure_virtual"), {}, loc), loc); };
     VirtualArms& arms = virtual_arms_[d];
     for (Stmt* old : {arms.sw, arms.body})
         if (old) Vec<Stmt*>().swap(old->list());
@@ -9454,34 +9481,34 @@ void Parser::build_dispatcher(Func* f, Func* d) {
             for (auto& [id, at] : views) {
                 u32 io = 0;
                 Func* impl = subobject_overrider(c, at, f, &io);
-                if (impl->is_pure) continue;
+                if (impl->is_pure && !numbers_) continue;
                 Stmt* cs = mk_stmt(StmtKind::Case, loc);
                 cs->case_value = id;
                 sw->list().push_back(cs);
                 body->list().push_back(cs);
-                body->list().push_back(call_adj(impl, adjust(impl, c, at, io)));
+                body->list().push_back(impl->is_pure ? pure_call() : call_adj(impl, adjust(impl, c, at, io)));
             }
             continue;
         }
         Func* impl = final_overrider(c, f);
-        if (impl->is_pure) continue;
+        if (impl->is_pure && !numbers_) continue;
         VirtualArm& arm = arms.of[c->sd];
         if (arm.impl != impl) {
             usize locals = d->locals.size();
             Stmt* cs = mk_stmt(StmtKind::Case, loc);
             cs->case_value = c->sd->class_id;
-            arm = {impl, cs, call_to(impl, c)};
+            arm = {impl, cs, impl->is_pure ? pure_call() : call_to(impl, c)};
             if (d->locals.size() != locals) arm.impl = nullptr;
-        } else use(impl);
+        } else if (!impl->is_pure) use(impl);
         sw->list().push_back(arm.cs);
         body->list().push_back(arm.cs);
         body->list().push_back(arm.run);
     }
     sw->body = body;
     Stmt* outer = block_of({sw}, loc);
-    if (!f->is_pure) outer->list().push_back(call_to(f, base));
-    else
-        outer->list().push_back(expr_stmt(call(rt("__ftl_pure_virtual"), {}, loc), loc));
+    if (numbers_) outer->list().push_back(expr_stmt(unknown_class(class_word(), loc), loc));
+    else if (!f->is_pure) outer->list().push_back(call_to(f, base));
+    else outer->list().push_back(pure_call());
     d->body = outer;
 }
 
@@ -10468,6 +10495,21 @@ Vec<Type*> Parser::poly_family(Type* t) {
     return r;
 }
 
+Stmt* Parser::known_number_body(Func* f, const Vec<i64>& ids, Expr* unknown) {
+    SrcLoc loc{};
+    Stmt* sw = mk_stmt(StmtKind::Switch, loc);
+    sw->expr = var_node(f->params[0], f->params[0]->ty, loc);
+    sw->body = mk_stmt(StmtKind::Block, loc);
+    for (i64 id : ids) {
+        Stmt* cs = mk_stmt(StmtKind::Case, loc);
+        cs->case_value = id;
+        sw->list().push_back(cs);
+        sw->body->list().push_back(cs);
+    }
+    sw->body->list().push_back(return_of(nullptr, loc));
+    return block_of({sw, expr_stmt(unknown, loc)}, loc);
+}
+
 void Parser::finish_polymorphism() {
     SrcLoc loc{};
     list_poly_bases();
@@ -10504,6 +10546,7 @@ void Parser::finish_polymorphism() {
         Vec<Type*>* cs = family(d.f, d.from);
         if (!cs) continue;
         Expr* r = int_lit(d.target ? LONG_MIN : 0, long_type, loc);
+        if (numbers_) r = comma(check_class(var_node(d.f->params[0], int_type, loc), loc), r);
         auto when_off = [&](i64 id, Expr* off) {
             if (d.target || off->kind != ExprKind::Int || off->ival != 0) when_id(d.f, id, off, r);
         };
@@ -10601,9 +10644,17 @@ void Parser::finish_polymorphism() {
     if (dyn_typeid_ && (!dyn_typeid_->body || all)) {
         Type* rt = dyn_typeid_->ty->base;
         Expr* r = int_lit(0, rt, loc);
+        if (numbers_) r = comma(unknown_class(var_node(dyn_typeid_->params[0], int_type, loc), loc), r);
         for (Type* c : poly_classes_)
             for (i32 id : ids_of(c)) when_id(dyn_typeid_, id, addr_of(typeid_object(c, loc)), r);
         return_body(dyn_typeid_, r);
+    }
+    if (numbers_ && numbers_->check && (!numbers_->check->body || all)) {
+        Func* f = numbers_->check;
+        Vec<i64> known;
+        for (Type* c : poly_classes_)
+            for (i32 id : ids_of(c)) known.push_back(id);
+        f->body = known_number_body(f, known, unknown_class(var_node(f->params[0], int_type, loc), loc));
     }
     list_poly_bases();
     for (usize i = poly_epoch_ == polished_epoch_ ? dispatch_checked_ : 0; i < dispatch_order_.size(); ++i)

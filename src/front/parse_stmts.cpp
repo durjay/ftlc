@@ -5355,8 +5355,11 @@ void Parser::discarded_statement(bool in_init) {
     *fn_ = saved;
     body_labels_.resize(nl), body_label_uses_.resize(nu);
     static_objs_.resize(ns), tls_objs_.resize(nt);
-    for (usize i = max(no, objects_listed_); i < object_classes_.size(); ++i) object_classes_[i]->has_objects = false;
-    object_classes_.resize(max(no, objects_listed_));
+    no = max(no, objects_listed_);
+    for (usize i = no; i < object_classes_.size(); ++i)
+        if (numbers_ && kept_class(object_classes_[i])) object_classes_[no++] = object_classes_[i];
+        else object_classes_[i]->has_objects = false;
+    object_classes_.resize(no);
     for (usize i = q; i < lazy_queue_.size(); ++i)
         if (lazy_queue_[i]->body_use) lazy_queue_[kept++] = lazy_queue_[i];
         else lazy_queue_[i]->queued = false;

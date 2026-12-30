@@ -958,7 +958,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         UnorderedMap<String, i64> kept;
         Vec<Pair<String, i64>> order;
         UnorderedMap<String, u32> seen;
-        UnorderedSet<String> old, shared;
+        UnorderedSet<String> old, shared, makers;
+        UnorderedSet<i64> old_classes;
         Vec<Type*> callables;
         Vec<u64> text;
         UnorderedMap<const StructDef*, u64> local_text;
@@ -966,6 +967,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         UnorderedMap<String, const void*> lambda_in;
         Vec<String> twins;
         UnorderedSet<const Type*> local_enums;
+        Func *check = nullptr, *fn_check = nullptr;
+        usize fns_checked = 0;
         usize units = 0;
         Type* field_of = nullptr;
         bool naming = false;
@@ -2041,6 +2044,14 @@ class Parser : TokenCursor, ParseState, SoftState {
     void warn_deprecated_call(Func* f, SrcLoc loc);
     String fn_display_name(const Func* f);
     Expr* virtual_call(Func* f, Vec<Expr*>& args, SrcLoc loc);
+    Expr* unknown_class(Expr* id, SrcLoc loc);
+    Expr* check_class(Expr* id, SrcLoc loc);
+    Expr* check_function(Expr* id, SrcLoc loc);
+    Stmt* known_number_body(Func* f, const Vec<i64>& ids, Expr* unknown);
+    // Whether an earlier build listed the class, so that objects of it may exist.
+    bool kept_class(const StructDef* sd) const { return numbers_->old_classes.contains(sd->class_id); }
+    static constexpr StringView maker_mark = " made in ";
+    String numbered_maker(const StructDef* sd);
     Type* aligned_type(Type* base, u32 align);
     void flex_storage(Var* g, Type* ty, Expr* init);
     static Type* base_named(Type* b, u32 name);
@@ -4128,7 +4139,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         bool wrapper;
         bool noproto = false;
         bool built_raw = false;
-        bool user_call = false;
+        bool user_call = false, built_user = false;
         u8 null_arm_mode = 0;
     };
     struct FpCand {

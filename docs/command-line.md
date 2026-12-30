@@ -53,7 +53,9 @@ compiling at once takes its own memory. A command that writes other files (`-o` 
 taken and to what a `std::function` holds. FTLC reads FILE if it exists, uses the numbers in it again for the same names,
 and adds new names. So objects and pointers from one build stay valid in a later build of a changed program, for example
 in a notebook, and what FILE names counts as used if the program still has it. What the later program does not have is
-not called: a virtual call reaches the base class, and a `std::function` throws `std::bad_function_call`.
+not called: a virtual call, `dynamic_cast` or `typeid` on an object of such a class and a call through a pointer to
+such a function print a message and abort, and a `std::function` throws `std::bad_function_call`. A pointer that the
+library calls, such as the comparison of `std::sort`, is not checked.
 
 - A class must have the same layout.
 - A lambda or local class is the same one if the text of the function or class around it is the same up to its end, for

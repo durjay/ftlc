@@ -166,7 +166,7 @@ i64& Parser::callable_id(Type* cls) {
     if (!cid) {
         i64 n = i64(callable_ids_.size());
         if (numbers_) [[unlikely]]
-            n = number_of("callable " + numbered_layout(cls) + numbered_name(cls), numbers_->next_callable);
+            n = number_of("callable " + numbered_layout(cls) + numbered_name(cls) + numbered_maker(cls->sd), numbers_->next_callable);
         cid = 2 * n + !inline_bits;
         callables_.push_back(cls);
     }
@@ -2160,7 +2160,7 @@ bool Parser::build_fn_dispatchers() {
         bool data_other = data_in && any_of(fp_data_fns_, [&](Func* f) { return vt_key(visible_func_type(f)) != sk; });
         usize to_wide = open ? !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
         if (info.built_fns == fns.size() && info.built_cls == cls.size() && info.built_raw == from_data
-            && info.built_wide == to_wide)
+            && info.built_wide == to_wide && (!numbers_ || info.built_user == info.user_call))
             continue;
         bool data_arms = data_other && !info.fty->variadic && !info.wrapper && fp_words(info.fty);
         Vec<Func*> ext;
@@ -2182,6 +2182,7 @@ bool Parser::build_fn_dispatchers() {
         info.built_fns = fns.size();
         info.built_cls = cls.size();
         info.built_raw = from_data;
+        info.built_user = info.user_call;
         changed = true;
         Func* d = info.fn;
         SrcLoc loc{};
@@ -2320,6 +2321,15 @@ bool Parser::build_fn_dispatchers() {
         };
         bool wide = (open || (data_other && info.fty->variadic)) && !info.noproto && !info.wrapper && !(open ? fp_wide_fns_ : fp_data_fns_).empty()
             && fp_words(info.fty);
+        // A null pointer is number 0, and a number from 0x10000 is an address.
+        auto stop_unknown = [&](Stmt* to) {
+            Var* id = fn_->params[d->fp_id];
+            Stmt* s = mk_stmt(StmtKind::If, loc);
+            Expr* n = bin(ExprKind::Sub, ulong_type, cast(var_node(id, long_type, loc), ulong_type), int_lit(1, ulong_type, loc));
+            s->expr = bin(ExprKind::Lt, int_type, n, int_lit(0xffff, ulong_type, loc));
+            s->body = expr_stmt(check_function(var_node(id, long_type, loc), loc), loc);
+            to->list().push_back(s);
+        };
         auto real_address = [&](Stmt* to) {
             if (raw_fn) to->list().push_back(fp_raw_test(raw_fn, fn_, info.fty->base, loc,
                                                          info.wrapper ? fn_->params[first - 1] : nullptr));
@@ -2339,6 +2349,7 @@ bool Parser::build_fn_dispatchers() {
                 null->body = expr_stmt(call_func(runtime_func("__ftl_null_call"), {}, loc), loc);
                 to->list().push_back(null);
             }
+            if (numbers_ && info.user_call && !info.wrapper) stop_unknown(to);
             if (raw_fn && !wide && !info.wrapper && !target_os_windows)
                 return returned(to, fp_raw_call(raw_fn, fn_, info.fty->base, loc));
             if (!info.wrapper) real_address(to);
@@ -2467,7 +2478,22 @@ bool Parser::build_fn_dispatchers() {
         no_function(outer);
         d->body = outer;
     }
+    if (numbers_ && numbers_->fn_check && numbers_->fns_checked != func_by_id_.size()) {
+        numbers_->fns_checked = func_by_id_.size();
+        Func* f = numbers_->fn_check;
+        SrcLoc loc{};
+        Vec<i64> ids;
+        for (Func* g : func_by_id_) ids.push_back(func_ids_[g]);
+        f->body = known_number_body(f, ids, call(rt("__ftl_unknown_function"), {var_node(f->params[0], long_type, loc)}, loc));
+        changed = true;
+    }
     return changed;
+}
+
+Expr* Parser::check_function(Expr* id, SrcLoc loc) {
+    if (!numbers_->fn_check) numbers_->fn_check = class_id_func("__ftl_check_function", void_type, {long_type});
+    use(numbers_->fn_check);
+    return call(numbers_->fn_check, {id}, loc);
 }
 
 }
