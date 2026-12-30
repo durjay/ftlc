@@ -199,7 +199,8 @@ Expr* Parser::assignment() {
 
 [[gnu::noinline]] Expr* Parser::assignment_op(Expr* l, usize l0, usize lt, usize le) {
     SrcLoc loc = peek().loc();
-    bool rhs_before = cxx() && has_exc_ && fn_ && temps_.size() >= lt && l->is_lvalue();
+    bool rhs_before = cxx() && has_exc_ && fn_ && temps_.size() >= lt
+        && (l->is_lvalue() || (l->kind == ExprKind::Comma && designates_lvalue(l) && !is_function_wrapper(l->ty)));
     Vec<Expr*> left;
     if (rhs_before) calls_in(l, left);
     auto arm_left = [&](usize temps, usize n) {
@@ -311,8 +312,11 @@ Expr* Parser::assignment() {
         return comma(seq, l);
     }
     if (cxx() && is(Tok::LBrace) && is_class_like(l->ty)) {
+        usize t1 = temps_.size(), e1 = exc_calls_.size();
         Expr* list = initializer();
-        if (Expr* u = user_operator(String(op_name(op)) + "=", {l, list}, loc)) return u;
+        if (rhs_before) rhs_first(t1, e1);
+        usize t2 = temps_.size(), e2 = exc_calls_.size();
+        if (Expr* u = user_operator(String(op_name(op)) + "=", {l, list}, loc)) return rhs_late(t1 - lt, t2, e2), u;
         fatal(loc, "no match for '{}=' with a braced-init-list operand", op_name(op));
     }
     usize t1 = temps_.size(), e1 = exc_calls_.size();

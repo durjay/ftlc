@@ -2663,6 +2663,13 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
         r = cast(r, l->ty);
     if (cxx() && l->kind != ExprKind::Var)
         if (Expr* x = assign_value_first(l, r)) return x;
+    // In C++ `r` and its conversion come first: `v.at(i).at(j) = f()` must not choose v.at(i) before the call.
+    if (cxx() && l->kind == ExprKind::Comma && l->ty->is_class() && !in_runtime() && has_effects(l->a)
+        && (has_effects(r) || r->ty != l->ty) && designates_lvalue(l)) {
+        bool rvalue = is_rvalue(l);
+        l = lvalue_node(l);
+        l->xvalue = rvalue;
+    }
     if (l->kind == ExprKind::Comma) return comma(l->a, assign(l->b, r, user));
     if ((l->ty->atomic || r->ty->atomic) && l->ty->is_struct() && !cxx()) [[unlikely]]
         if (Expr* x = atomic_struct_copy(l, r)) return x;
