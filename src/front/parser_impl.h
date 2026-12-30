@@ -4187,6 +4187,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* init_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made = nullptr);
     enum class WrapFrom : u8 { Init, Assign, Arg };
     Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc, WrapFrom from = WrapFrom::Init);
+    Expr* wrapper_list_source(Type* wt, Expr* list, SrcLoc loc, WrapFrom from);
     Expr* wrapper_ref_source(Expr* c, Type* to);
     bool public_conversion(Type* cls, const Func* conv);
     Expr* call_function(Expr* w, Vec<Expr*>& args, SrcLoc loc);

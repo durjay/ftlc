@@ -1324,7 +1324,20 @@ bool Parser::inline_callable_now(Type* cls) {
     return trait_value("is_move_constructible", {cls});
 }
 
+// `{c}` with a class that converts to the std::function type: the result of the conversion.
+Expr* Parser::wrapper_list_source(Type* wt, Expr* list, SrcLoc loc, WrapFrom from) {
+    if (!cxx() || list->kind != ExprKind::InitList || list->args().size() != 1) return list;
+    Expr* c = list->args()[0];
+    if (c->kind == ExprKind::InitList || c->kind == ExprKind::Desig || !c->ty->is_struct()) return list;
+    // A class that can be called is the target itself, also if it has a conversion.
+    Type* a = c->is_lvalue() && !c->xvalue ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty;
+    if (wrapper_accepts(wt, a)) return list;
+    Expr* x = wrapper_copy_source(wt, c, loc, from);
+    return x == c ? list : x;
+}
+
 Expr* Parser::check_wrapper_target(Type* wt, Expr* c, SrcLoc loc, bool convert) {
+    if (convert) c = wrapper_list_source(wt, c, loc, WrapFrom::Assign);
     if (!cxx() || c->kind == ExprKind::FuncRef || c->kind == ExprKind::InitList
         || (c->kind == ExprKind::Int && !c->ival) || (c->ty->is_struct() && c->ty->sd == wt->sd))
         return c;
@@ -1518,6 +1531,7 @@ Expr* Parser::wrapper_ref_source(Expr* c, Type* to) {
 }
 
 Expr* Parser::init_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
+    c = wrapper_list_source(obj->ty, c, loc, WrapFrom::Init);
     if (c->ty->is_struct() && c->ty->sd == obj->ty->sd) return copy_into(obj, c, loc, true);
     check_wrapper_target(obj->ty, c, loc);
 #if FTLC_CUDA

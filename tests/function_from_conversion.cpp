@@ -100,8 +100,14 @@ int main() {
     std::map<int, Fn> m;
     m[1] = Source{7};
     if (m[1]() != 7) return 5;
-    // The assignment prefers the call operator.
+    Fn g = {Source{8}};
+    if (g() != 8 || call({Source{9}}) != 9 || call_ref({s}) != 4) return 6;
+    g = {s};
+    if (g() != 4) return 7;
+    // The assignment and the list prefer the call operator.
     const Both b;
+    Fn h = {b};
+    if (h() != 1) return 8;
     f = b;
     return f() != 1;
 }
