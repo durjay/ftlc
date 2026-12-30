@@ -5990,6 +5990,10 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
         && !v->var->global && same_type(Types::unqual(ty->base), Types::unqual(v->ty)))
         v = var_ref(v->var, v->loc);
     if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->is_lvalue()
+        && ty->base->is_struct() && v->ty->is_struct() && v->ty->sd != ty->base->sd
+        && is_base_of(ty->base, v->ty, nullptr))
+        v = cast(v, ref(ty->base));
+    if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->is_lvalue()
         && same_type(Types::unqual(ty->base), Types::unqual(v->ty))) {
 #if FTLC_CUDA
         u8 has = (obj_const(v) ? Type::cv_const : 0) | (obj_vol(v) ? Type::cv_volatile : 0);
@@ -6001,14 +6005,6 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
 #endif
         return as_xvalue(v);
     }
-    if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->is_lvalue()
-        && ty->base->is_struct() && v->ty->is_struct() && v->ty->sd != ty->base->sd
-        && is_base_of(ty->base, v->ty, nullptr))
-#if FTLC_CUDA
-        return as_xvalue(cast(v, ref(pointee(ty))));
-#else
-        return as_xvalue(cast(v, ref(ty->base)));
-#endif
     if (name == "static_cast" && cxx())
         if (Expr* r = downcast(v, ty, loc)) return r;
     bool same_cls = v->ty->is_class() && v->ty->sd == ty->sd;
@@ -6053,7 +6049,7 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
     }
     if (name == "static_cast" && cxx() && string_ref_from_value(ty, v)) v = cast(v, string_type);
     bool lib_up = ty->kind == TypeKind::Ref && lib_base_of(ty->base, v->ty);
-    if (Expr* b = lib_up && ty->rref && name == "static_cast" && !obj_const(v) ? lib_subobject(v) : nullptr) return as_xvalue(b);
+    if (Expr* b = lib_up && ty->rref && name == "static_cast" && !obj_const(v) && !(ty->pcv & Type::cv_const) ? lib_subobject(v) : nullptr) return as_xvalue(b);
     if (name == "static_cast" && cxx() && ty->kind == TypeKind::Ref && !ty->rref && ty->base->is_struct() && !lib_up
         && v->ty->is_class() && v->ty->sd != ty->base->sd && !is_base_of(ty->base, v->ty, nullptr)
         && !is_base_of(v->ty, ty->base, nullptr)) {
