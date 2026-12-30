@@ -412,7 +412,10 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     Vec<Pair<u32, Var*>> init_vars;
     for (usize ci = 0; ci < init_caps.size(); ++ci) {
         auto& [sym, e] = init_caps[ci];
-        if (init_refs[ci] && (e->is_lvalue() || e->kind == ExprKind::Str || e->kind == ExprKind::FuncRef)) {
+        const bool bit_ref = init_refs[ci] && comma_last(e)->bit_width;
+        if (bit_ref && !obj_const(e) && !in_runtime() && !in_pattern_)
+            fatal(e->loc, "cannot bind bit-field to '{}'", Types::display(Types::ref(e->ty)));
+        if (init_refs[ci] && !bit_ref && (e->is_lvalue() || e->kind == ExprKind::Str || e->kind == ExprKind::FuncRef)) {
             Var* tv = new_temp(Types::ref(e->kind == ExprKind::FuncRef ? visible_func_type(e->fn) : unref(e->ty)), loc);
             if (obj_const(e)) tv->cv |= Var::obj_const;
             if (obj_vol(e)) tv->cv |= Var::obj_vol;
@@ -427,7 +430,8 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
         else if (t->kind == TypeKind::Func) t = ptr(t);
         if (t->kind == TypeKind::Ref) t = t->base;
         Var* tv = new_temp(t, loc);
-        if (coro_body && obj_const(e)) tv->cv |= Var::obj_const;
+        if (bit_ref) tv->rare.own().sb_decl_ty = Types::ref(Types::qual(t, Type::cv_const));
+        if (bit_ref || (coro_body && obj_const(e))) tv->cv |= Var::obj_const;
         L->init_exprs.push_back({tv, e});
         init_vars.push_back({sym, tv});
         L->explicit_caps.insert(L->explicit_caps.begin() + (init_at[ci] + ci), {tv, false});
@@ -1187,6 +1191,7 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
         if (self_copy && self_lv == 0) self_from = self_prv && !cls->sd->coro_closure ? 2 : 1;
         self_mut = !self_copy && !((unref(params[0]->ty)->cv | ref_cv(params[0]->ty)) & Type::cv_const);
         Type* st = unref(params[0]->ty);
+        if (self_copy && (self_lv & 2) && st->is_struct() && st->sd != cls->sd) self_from = 3;
         if (self_copy && st->is_struct() && st->sd != cls->sd && !is_base_of(cls, st, nullptr)
             && !is_base_of(st, cls, nullptr))
             self_cls = Types::unqual(st);
@@ -1432,18 +1437,29 @@ void Parser::lambda_body(GenericLambda* g, Type* cls, Func* f, Vec<Var*>& params
         self_name = 0;
     }
     if ((self_name || coro_copy) && self_copy && self_from != 2 && self && self->ty->kind == TypeKind::Ptr) {
+        Type* src_ty = self_from == 3 ? Types::qual(self_cls, Type::cv_const) : self_cls;
+        Expr* src = object_ptr(var_ref(self, loc));
+        if (self_cls != cls) {
+            Var* sv = add_local(interner().intern("__self_src"), ptr(src_ty), loc);
+            Stmt* ds = decl_stmt(sv, loc);
+            ds->expr = bin(ExprKind::Assign, sv->ty, var_node(sv, sv->ty, loc), src);
+            outer->list().push_back(ds);
+            src = var_ref(sv, loc);
+        }
         obj_copy = add_local(interner().intern("__self_copy"), self_cls, loc);
         Stmt* d = decl_stmt(obj_copy, loc);
-        Expr* orig = un(ExprKind::Deref, self_cls, object_ptr(var_ref(self, loc)));
+        Expr* orig = un(ExprKind::Deref, src_ty, src);
+        orig->xvalue = self_from == 1;
+        const usize tmark = temps_.size();
         if (trivial_copy_type(self_cls) && trivially_destructible(self_cls)) {
-            d->expr = assign(var_ref(obj_copy, loc), orig);
+            d->expr = copy_into(var_ref(obj_copy, loc), orig, loc, true);
         } else {
-            orig->xvalue = self_from == 1;
             Vec<Expr*> one{orig};
             d->expr = construct(self_cls, var_ref(obj_copy, loc), one, loc);
             if (elem_needs_dtor(self_cls)) live_.push_back({obj_copy, depth() + 1});
         }
         outer->list().push_back(d);
+        if (Expr* t = flush_temps(tmark)) outer->list().push_back(expr_stmt(t, loc));
         if (coro_copy) {
             coro_self_copy_ = g, coro_self_name_ = self_name;
         } else {
@@ -1497,7 +1513,7 @@ void Parser::lambda_body(GenericLambda* g, Type* cls, Func* f, Vec<Var*>& params
             r->rare.own().sb_decl_ty = Types::qual(c.var->ty->copy_in ? c.var->ty->base : c.var->ty, (c.var->is_const || (c.var->cv & Var::obj_const) ? Type::cv_const : 0)
                                                        | (c.var->cv & Var::obj_vol ? Type::cv_volatile : 0));
         else if (!c.by_ref && (!c.var || c.var->is_temp))
-            r->rare.own().sb_decl_ty = Types::unqual(vt);
+            r->rare.own().sb_decl_ty = c.var && c.var->sb_decl_ty() ? c.var->sb_decl_ty() : Types::unqual(vt);
         Expr* self_e = var_node(self, self->ty, loc);
         Expr* m = member(pointee_obj(cls, self_e), fd);
         Stmt* d = decl_stmt(r, loc);
