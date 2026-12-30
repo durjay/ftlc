@@ -1281,6 +1281,7 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
         usize n_queue = lazy_queue_.size();
         int sv_body_soft = exchange(body_soft_, soft_depth);
         lazy_busy_.push_back({f, nullptr, g});
+        if (sfinae_fail_ && soft_depth > 0) bail();
         parse_body();
         if (sfinae_fail_ && soft_depth > 0) bail();
         lazy_busy_.pop_back();

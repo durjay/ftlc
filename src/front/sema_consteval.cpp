@@ -3218,9 +3218,7 @@ bool Parser::never_constant(const Expr* e, const Var* self) {
 
 void Parser::parse_lazy_for_eval(Func* f) {
     if (f->body || in_lazy_.contains(f)) return;
-#if FTLC_CUDA
     if (sfinae_fail_ && soft_depth > 0) bail();
-#endif
     in_lazy_.insert(f);
     lazy_busy_.push_back({f, f->ty->base, nullptr});
     parse_lazy(f);
