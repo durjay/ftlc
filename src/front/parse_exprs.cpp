@@ -3686,9 +3686,14 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
     bool outer_name = !e || outside_member_fn(e, id.sym);
     if (init_class_ && cur_class_ && !qualified && outer_name && peek(1).kind == Tok::LParen) {
         Vec<Func*> cands;
-        for (Type* c = init_class_; c && cands.empty(); c = c->sd->outer) collect_methods(c, id.sym, cands);
+        collect_methods(init_class_, id.sym, cands);
+        // With an object, a non-static function or a template of the class can fit better: all are ranked below.
+        bool ranked = this_var_ && cur_class_->is_struct() && cur_class_->sd == init_class_->sd
+            && (any_of(cands, [](const Func* m) { return !m->is_static && !m->is_ctor; })
+                || !first_base_member_templates(id.sym, false).empty());
+        for (Type* c = init_class_->sd->outer; c && cands.empty(); c = c->sd->outer) collect_methods(c, id.sym, cands);
         keep_static_non_friends(cands);
-        if (!cands.empty()) return call_static(nullptr, cands, false);
+        if (!cands.empty() && !ranked) return call_static(nullptr, cands, false);
     }
     ExprKind bin_kind;
     if (cxx() && id.sym == S_operator && !qualified && !(cur_class_ && this_var_) && peek(2).kind == Tok::LParen
