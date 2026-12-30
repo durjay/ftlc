@@ -1324,12 +1324,14 @@ bool Parser::inline_callable_now(Type* cls) {
     return trait_value("is_move_constructible", {cls});
 }
 
-void Parser::check_wrapper_target(Type* wt, Expr* c, SrcLoc loc) {
+Expr* Parser::check_wrapper_target(Type* wt, Expr* c, SrcLoc loc, bool convert) {
     if (!cxx() || c->kind == ExprKind::FuncRef || c->kind == ExprKind::InitList
         || (c->kind == ExprKind::Int && !c->ival) || (c->ty->is_struct() && c->ty->sd == wt->sd))
-        return;
+        return c;
     Type* a = c->is_lvalue() && !c->xvalue ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty;
-    if (!wrapper_accepts(wt, a)) fatal(loc, "cannot convert '{}' to '{}'", Types::display(c->ty), Types::display(wt));
+    if (wrapper_accepts(wt, a)) return c;
+    if (Expr* x = convert ? wrapper_copy_source(wt, c, loc, true) : c; x != c) return x;
+    fatal(loc, "cannot convert '{}' to '{}'", Types::display(c->ty), Types::display(wt));
 }
 
 Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
@@ -1471,11 +1473,12 @@ Expr* Parser::heap_copy(Type* cls, Expr* src, SrcLoc loc) {
     );
 }
 
-Expr* Parser::wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc) {
+Expr* Parser::wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc, bool assigned) {
     bool amb = false;
     Func* conv = c->ty->is_struct() && !is_function_wrapper(c->ty) && cxx() && !in_runtime()
         ? best_conversion(c, cls, false, &amb) : nullptr;
-    if (!conv || amb) return c;
+    if (!conv || amb || (assigned && conv->inst_of)) return c;
+    check_func_access(c->ty, conv, loc);
     bool lv = lvalue_like(c) && !c->xvalue;
     if (!wrapper_accepts(cls, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty))
         return conversion_call(conv, c, loc);

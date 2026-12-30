@@ -1425,7 +1425,7 @@ Expr* Parser::convert_arg(Expr* e, Type* to) {
     if (to->kind == TypeKind::Ref && is_function_wrapper(to->base)
         && !(e->ty->is_struct() && (e->ty->sd == to->base->sd || (!to->copy_in && public_base(to->base, e->ty))))) {
         Var* t = new_temp(to->base, e->loc);
-        Expr* init = init_function(var_ref(t, e->loc), e, e->loc);
+        Expr* init = init_function(var_ref(t, e->loc), wrapper_copy_source(t->ty, e, e->loc), e->loc);
         temp_dtor(t);
         return comma(init, addr_of(var_ref(t, e->loc)));
     }

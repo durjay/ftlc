@@ -4130,7 +4130,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedSet<StructDef*> move_only_wrappers_;
     bool wrapper_accepts(Type* w, Type* arg);
     bool generic_closure_converts(Type* cls, Type* fty);
-    void check_wrapper_target(Type* wt, Expr* c, SrcLoc loc);
+    Expr* check_wrapper_target(Type* wt, Expr* c, SrcLoc loc, bool convert = false);
     UnorderedMap<StructDef*, i64> callable_ids_;
     Vec<Type*> callables_;
     usize built_callables_ = 0;
@@ -4185,7 +4185,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     static bool is_int128_name(StringView n) { return n == "__int128" || n == "__int128_t" || n == "__uint128_t"; }
     Expr* assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made = nullptr);
     Expr* init_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made = nullptr);
-    Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc);
+    Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc, bool assigned = false);
     Expr* call_function(Expr* w, Vec<Expr*>& args, SrcLoc loc);
     bool build_fn_dispatchers();
     struct LiveObj {

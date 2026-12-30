@@ -2685,7 +2685,7 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
     if (l->ty->is_owning()) return assign_owning(l, r, user);
     if (l->ty->is_struct()) {
         if (is_function_wrapper(l->ty)) {
-            check_wrapper_target(l->ty, r, l->loc);
+            r = check_wrapper_target(l->ty, r, l->loc, true);
             return assign_function(l, r, l->loc);
         }
         if (cxx()) {
