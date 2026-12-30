@@ -11827,7 +11827,9 @@ void Parser::parse_lazy(Func* f) {
     u32 sv_decltype = exchange(decltype_depth_, 0);
     bool sv_check = exchange(no_exc_check_, false);
     bool sv_sfinae = exchange(sfinae_, false);
+    bool sv_pattern = exchange(in_pattern_, in_pattern_ && f->on_placeholders);
     parse_lazy_body(f);
+    in_pattern_ = sv_pattern;
     sfinae_ = sv_sfinae;
     decltype_depth_ = sv_decltype;
     no_exc_check_ = sv_check;

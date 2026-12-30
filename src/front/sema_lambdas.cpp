@@ -1077,6 +1077,14 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     if (self_param && !by_type) key += "self" + std::to_string(self_lv) + (self_prv ? "p" : "");
     auto it = g->inst.find(key);
     if (it != g->inst.end()) return it->second;
+    auto dependent = [&] {
+        return any_of(tys, is_dependent) || (given && any_dependent(*given))
+            || any_of(g->outer_bindings, [](const auto& b) { return is_dependent(b.second.ty) || b.second.vph; })
+            || any_of(g->outer_names, [](const auto& n) {
+                   return n.second.kind == EntryKind::Type && is_dependent(static_cast<Type*>(n.second.p));
+               });
+    };
+    Override pattern(in_pattern_, in_pattern_ && dependent());
     ThinVec<PlainPair<u32, TArg>> tb;
     if (g->tmpl) {
         Vec<TArg> bound;
