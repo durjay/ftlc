@@ -9129,6 +9129,10 @@ Expr* Parser::destroying_call(Func* dd, Type* tag, Type* cls, Expr* obj, SrcLoc 
 Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
     bool is_ref = to->kind == TypeKind::Ref;
     Type* target = to->base;
+    auto object = [&](Expr* e) {
+        e->ty = Types::qual(e->ty, to->pcv & (Type::cv_const | Type::cv_volatile));
+        return e;
+    };
     Expr* p = is_ref ? addr_of(v->is_lvalue() ? v : materialize(v)) : rvalue(v);
     bool to_void = !is_ref && target && target->kind == TypeKind::Void && p->ty->is_ptr() && p->ty->base->is_struct()
         && p->ty->base->sd->polymorphic;
@@ -9151,7 +9155,7 @@ Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
               Types::display(to));
     if (target && (from->sd == target->sd || (is_base_of(target, from, &vo) && base_subobjects(target, from) == 1))) {
         Expr* r = upcast(p, target);
-        return is_ref ? un(ExprKind::Deref, target, r) : cast(r, to);
+        return is_ref ? object(un(ExprKind::Deref, target, r)) : cast(r, to);
     }
     if (!from->sd->polymorphic) fatal(loc, "dynamic_cast from a non-polymorphic class");
     if (is_ref) ++not_noexcept_;
@@ -9177,7 +9181,7 @@ Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
     Expr* c = cond_of({ptr(target), ok,
         cast(bin(ExprKind::Add, long_type, cast(var_ref(pv, loc), long_type), var_ref(ov, loc)), ptr(target)),
         int_lit(0, ptr(target), loc)}, loc);
-    return is_ref ? ref_cast_check(comma(set, c), target, loc) : cast(comma(set, c), to);
+    return is_ref ? object(ref_cast_check(comma(set, c), target, loc)) : cast(comma(set, c), to);
 }
 Expr* Parser::typeid_object(Type* t, SrcLoc loc) {
     while (t->kind == TypeKind::Ref) t = t->base;
