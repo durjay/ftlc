@@ -603,6 +603,14 @@ bool Parser::designates_lvalue(Expr* e) const {
     }
 }
 
+Expr* Parser::capture_target(Expr* e) {
+    const Expr* l = comma_last(e);
+    auto plain = [&](Expr* x) { return comma_last(x)->kind != ExprKind::Cond && !obj_const(x) && !obj_vol(x); };
+    if (l->bit_width || l->xvalue || temp_var(l) || (l->a && temp_var(l->a))) return e;
+    if (l->kind == ExprKind::Cond && !(plain(l->b) && plain(l->c))) return e;
+    return lvalue_node(e);
+}
+
 Expr* Parser::lvalue_node(Expr* e) {
     if (e->is_lvalue() || !designates_lvalue(e)) return e;
     return un(ExprKind::Deref, e->ty, addr_of(e));

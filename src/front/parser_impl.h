@@ -5035,6 +5035,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool is_lvalue_expr(Expr* e) const;
     Expr* lvalue_first(Expr*& l, SrcLoc loc);
     Expr* lvalue_node(Expr* e);
+    Expr* capture_target(Expr* e);
     bool scalar_assign_lvalue(Expr* e) const;
     bool decltype_in_parens() const;
     void mark_addr_taken(Expr* e);

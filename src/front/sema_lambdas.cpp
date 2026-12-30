@@ -368,7 +368,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
                 Vec<Expr*> one;
                 if (!expand_pack(one)) one.push_back(assignment());
                 if (one.size() != 1) fatal(id.loc(), "an init-capture needs exactly one initializer");
-                init_caps.push_back({id.sym, one[0]});
+                init_caps.push_back({id.sym, by_ref ? capture_target(one[0]) : one[0]});
                 expect(close);
                 init_refs.push_back(by_ref);
                 init_at.push_back(L->explicit_caps.size());
@@ -387,6 +387,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
                         ie = use_var(static_cast<Var*>(e->p), peek().loc()), next();
                 }
                 init_caps.push_back({id.sym, ie ? ie : assignment()});
+                if (Expr*& x = init_caps.back().second; by_ref) x = capture_target(x);
                 if (Expr* x = init_caps.back().second; by_ref && !x->is_lvalue() && x->kind != ExprKind::Str
                     && x->kind != ExprKind::FuncRef && !x->ty->is_class()
                     && x->ty->kind != TypeKind::Ref && !in_runtime() && !in_template_code())
