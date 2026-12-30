@@ -4242,7 +4242,7 @@ Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_expl
                     : targs;
                 return (!o->constraints() || check_constraints(o, oa)) && (of = instantiate_func(o, oa)) != nullptr;
             });
-            if (of) alts.push_back(of);
+            if (of && !contains(alts, of)) alts.push_back(of);
         }
         Func* fi = nullptr;
         Vec<TArg> given = targs;
@@ -4262,7 +4262,7 @@ Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_expl
         if (!fi && alts.empty())
             fatal(loc, "no matching specialization of function template '{}'",
                   String(interner().name(td->name)));
-        if (fi) alts.insert(alts.begin(), fi);
+        if (fi && !contains(alts, fi)) alts.insert(alts.begin(), fi);
 #if FTLC_CUDA
         if (view_filter_ && alts.size() > 1)
             erase_if(alts, [&, all = alts](Func* f) {

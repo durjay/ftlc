@@ -2563,13 +2563,16 @@ void Parser::define_decl_only_instances() {
         TemplateDef* td = f->inst_of;
         TemplateDef* sv_def = td->def;
         f->lazy = lazy;
-        if (td->def || td->owner) attach_late_template_definition(f);
+        Vec<TArg> args;
+        for (const auto& [sym, a] : lazy->bindings) args.push_back(a);
+        if (td->def || td->owner || definition_for(td, args)) attach_late_template_definition(f);
         else if (const Entry* e = lookup_in(td->ns, td->name); e && e->kind == EntryKind::Template)
             for (int alike = 1; alike >= 0 && !td->def; --alike)
                 for (auto* t = static_cast<TemplateDef*>(e->p); t && !td->def; t = t->next)
                     if (t != td && t->params.size() == td->params.size() && t->sig_params == td->sig_params
                         && (!alike || t->sig_shape == td->sig_shape) && t->constraints() == td->constraints()
-                        && t->ns == td->ns && !t->runtime && t->pos >= tu_start_ && (t->def || !t->fwd_decl)) {
+                        && t->ns == td->ns && !t->runtime && t->pos >= tu_start_ && (t->def || !t->fwd_decl)
+                        && fits(t, args)) {
                         td->def = t->def ? t->def : t;
                         attach_late_template_definition(f, true);
                         if (toks_[f->lazy->pos].kind == Tok::Semi) td->def = nullptr;

@@ -2598,6 +2598,12 @@ Func* Parser::pick_overload(const Vec<Func*>& cands, Vec<Expr*>& args, SrcLoc lo
     for (Expr* a : args)
         if (a && unref(a->ty)->is_struct() && unref(a->ty)->sd && unref(a->ty)->sd->lazy) complete_lazy(unref(a->ty));
     desig_miss_ = {};
+    if (respelled_templates_ && cands.size() > 1) [[unlikely]] {
+        Vec<Func*> one;
+        for (Func* f : cands)
+            if (!contains(one, f)) one.push_back(f);
+        if (one.size() < cands.size()) return pick_overload(one, args, loc, what, name, obj_first, copy_init);
+    }
     if (cand_filters_ && cands.size() > 1) [[unlikely]] {
         if (fn_views_ && any_of(cands, [&](Func* f) { return fn_hidden(f); })) {
             Vec<Func*> seen;

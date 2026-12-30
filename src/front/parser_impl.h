@@ -176,6 +176,7 @@ struct TemplateDecl {
     u16 probe_arr = 0;
     u16 probe_bound = 0;
     i8 probe = -1;
+    i8 ret_varies = -1;  // Whether the return type depends on the parameters; 2 is unknown
     i8 lazy_marked = -1;
     i8 sig_const = -1;
     i8 obj_quals = -1;
@@ -208,12 +209,12 @@ struct TemplateDecl {
 #if !FTLC_CUDA
     u16 sig_required = 0;
 #endif
-    usize pos = 0;
 #if FTLC_CUDA
     TemplateDef* guide_of = nullptr;
     usize params_pos = 0;
 #endif
     u32 guide_ret = 0;
+    usize pos = 0;
     u32 sig_params = 0;
     u32 args_pos = 0;
     u32 body_pos = 0;
@@ -306,6 +307,8 @@ struct TemplateDef : TemplateDecl {
 #endif
     TemplateDef() = default;
     explicit TemplateDef(const TemplateDecl& d) : TemplateDecl(d) {}
+    // Declarations of the same name that may be this template with its return type spelled in another way.
+    LazyVec<TemplateDef*> earlier, later;
     LazyStringMap<Type*> class_inst;
     bool program_spec = false;
     mutable u8 may_fail = 0;
@@ -800,6 +803,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool specialized_later(const Func* f, const LazyBody* lazy);
 #endif
     u32 last_function_named(u32 name);
+    bool respelled_templates_ = false;
     bool link_earlier_unit_instance(Func* f);
     bool link_member_specialization(Func* f);
     Vec<u32> last_named_, earlier_named_;
@@ -1500,8 +1504,24 @@ class Parser : TokenCursor, ParseState, SoftState {
 #if FTLC_CUDA
     bool less_than(const TemplateDef* td, usize at) const;
 #endif
-    void head_tokens(const TemplateDef* td, u32 name, Vec<const Token*>& out, Vec<const Token*>& ret);
+    // With ret, also gives the return type for the arguments.
+    bool signature_fails(TemplateDef* td, const Vec<TArg>& args, Type** ret = nullptr);
+    bool returns_same(TemplateDef* a, TemplateDef* b, const Vec<TArg>& args);
+    UnorderedMap<const TemplateDef*, UnorderedMap<String, Type*>> return_types_;
+    bool fits(TemplateDef* td, const Vec<TArg>& args);
+    TemplateDef* definition_for(TemplateDef* td, const Vec<TArg>& args);
+    Func* earlier_instance(TemplateDef* td, const Vec<TArg>& args);
+    bool same_constraints(TemplateDef* a, TemplateDef* b);
+    bool same_return(TemplateDef* a, TemplateDef* b, u32 name, bool same_tokens);
+    bool other_return(TemplateDef* a, TemplateDef* b);
+    void head_tokens(const TemplateDef* td, u32 name, Vec<const Token*>& out, Vec<const Token*>& ret,
+                     Vec<const Token*>* skipped = nullptr);
     int same_head(const TemplateDef* a, const TemplateDef* b, u32 name);
+    struct Head {
+        Vec<const Token*> out, ret;
+    };
+    UnorderedMap<const TemplateDef*, Unique<Head>> heads_;
+    const Token* heads_at_ = nullptr;  // The tokens that heads_ points into
     static int ref_cv_fit(ListRef<Type*> ps, ListRef<Type*> pts);
     bool constraint_value(usize at, usize end);
     bool same_spelling(const Vec<const Token*>& x, const Vec<const Token*>& y, const TemplateDef* ta,
