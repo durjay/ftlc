@@ -898,7 +898,7 @@ Type* Parser::base_named(Type* b, u32 name) {
 
 Expr* Parser::conversion_call(Func* f, Expr* obj, SrcLoc loc) {
     Vec<Expr*> a{obj};
-    return f->is_virtual && !in_runtime() ? virtual_call(f, a, loc) : call_func(f, std::move(a), loc);
+    return f->is_virtual && !(f->runtime && in_runtime()) ? virtual_call(f, a, loc) : call_func(f, std::move(a), loc);
 }
 
 namespace {
@@ -6493,7 +6493,7 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
     if (stack_low()) stack_overflow(loc);
     if (is_function_wrapper(cls)) {
         if (args.empty()) return assign(member(obj, member_off(cls, HookId::fn_id), long_type), int_lit(0, long_type, loc));
-        if (implicit && args.size() == 1) args[0] = wrapper_copy_source(cls, args[0], loc);
+        if (args.size() == 1) args[0] = wrapper_copy_source(cls, args[0], loc, !implicit);
         if (Type* a0 = Types::unqual(unref(args[0]->ty));
             cxx() && a0->is_class() && a0->sd->tmpl && interner().name(a0->sd->tmpl->name) == "in_place_type_t") {
             if (implicit) return nullptr;

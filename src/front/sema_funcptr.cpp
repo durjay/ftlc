@@ -1471,14 +1471,27 @@ Expr* Parser::heap_copy(Type* cls, Expr* src, SrcLoc loc) {
     );
 }
 
-Expr* Parser::wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc) {
+Expr* Parser::wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc, bool direct) {
     bool amb = false;
-    Func* conv = c->ty->is_struct() && !is_function_wrapper(c->ty) && cxx() && !in_runtime()
-        ? best_conversion(c, cls, false, &amb) : nullptr;
+    Func* conv = c->ty->is_struct() && !is_function_wrapper(c->ty) && cxx() && direct == in_runtime()
+            && !(direct && c->ty->sd->is_closure)
+        ? best_conversion(c, cls, direct, &amb) : nullptr;
     if (!conv || amb) return c;
+    if (direct
+        && (conv->access || (conv->cls->sd != c->ty->sd && !public_base(conv->cls, c->ty))
+            || (conv->inst_of && conv->ty->base->kind == TypeKind::Ref)))
+        return c;
     bool lv = lvalue_like(c) && !c->xvalue;
-    if (!wrapper_accepts(cls, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty))
-        return conversion_call(conv, c, loc);
+    if (!wrapper_accepts(cls, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty)) {
+        Expr* r = conversion_call(conv, c, loc);
+        if (!direct || !r->ty->is_struct() || r->ty->sd == cls->sd || !is_base_of(cls, r->ty, nullptr)) return r;
+        bool moved = is_rvalue(r);
+        Type* base = obj_const(r) ? Types::qual(cls, Type::cv_const) : cls;
+        r = deref(upcast(addr_of(materialize(r)), base, true), loc);
+        r->xvalue = moved;
+        return r;
+    }
+    if (direct) return c;
     if (conv->const_method != obj_const(c) || conv->ref_qual == (lv ? 2 : 1)) return c;
     if (conv->inst_of)
         fatal(loc, "conversion from '{}' to '{}' is ambiguous", Types::display(c->ty), Types::display(cls));

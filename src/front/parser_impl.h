@@ -4185,7 +4185,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     static bool is_int128_name(StringView n) { return n == "__int128" || n == "__int128_t" || n == "__uint128_t"; }
     Expr* assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made = nullptr);
     Expr* init_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made = nullptr);
-    Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc);
+    Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc, bool direct = false);
     Expr* call_function(Expr* w, Vec<Expr*>& args, SrcLoc loc);
     bool build_fn_dispatchers();
     struct LiveObj {
