@@ -1434,7 +1434,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     void inherit_template_defaults(ThinVec<TParamDef>& to, const ThinVec<TParamDef>& from);
     void define_forward_template(TemplateDef* old, ThinVec<TParamDef> params, usize pos);
     void add_member_templates(Type* cls, u32 name, Vec<Expr*>& args, Vec<Func*>& out, bool with_obj);
-    bool arg_kinds_fit(const TemplateDef* td, const Vec<TArg>& given) const;
+    bool arg_kinds_fit(TemplateDef* td, const Vec<TArg>& given);
+    bool value_arg_fits(TemplateDef* td, const Vec<TArg>& given, usize i);
 #if FTLC_CUDA
     bool given_args_fit(TemplateDef* td, const Vec<TArg>& given);
     bool void_arg(const Expr* a) const { return a->ty == void_type && a->kind == ExprKind::Call && !in_pattern_; }

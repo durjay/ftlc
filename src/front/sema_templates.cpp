@@ -8576,15 +8576,40 @@ Vec<TArg> Parser::bind_placeholders(const TemplateDef* td) {
     return own;
 }
 
-bool Parser::arg_kinds_fit(const TemplateDef* td, const Vec<TArg>& given) const {
+// Whether the explicit argument `i` can be converted to the type of its value parameter: false only if it surely cannot.
+bool Parser::value_arg_fits(TemplateDef* td, const Vec<TArg>& given, usize i) {
+    const TParamDef& p = td->params[i];
+    const TArg& a = given[i];
+    if (a.ty || a.vph || a.tt() || p.is_type || p.is_template || p.is_pack || !p.type_pos) return true;
+    if (a.obj() && a.obj()->ty->elem()->is_class()) return true;  // It can have a conversion.
+    Tok first = toks_[p.type_pos].kind, after = toks_[p.type_pos + 1].kind == Tok::Ident ? toks_[p.type_pos + 2].kind : Tok::Eof;
+    if (after != Tok::LParen && after != Tok::LBrack && a.which == TArg::None)
+        if (Type* dt = nttp_declared_int(td, &p)) {
+            if (scoped_enum(dt) || (a.vty && scoped_enum(a.vty))) return a.vty && same_type(Types::unqual(a.vty), dt);
+            TArg converted;
+            converted.value = a.value;
+            nttp_convert(converted, dt);
+            return converted.value == a.value;
+        }
+    Type* pt = nullptr;
+    if ((a.which == TArg::None && (!a.value || (a.vty && !a.vty->is_arith() && !a.vty->is_enum))) || a.ref
+        || first == Tok::KwAuto || toks_[p.type_pos].sym == S_decltype
+        || !softly([&] { return (pt = nttp_param_type(td, given, i, true)) != nullptr; }) || is_dependent(pt))
+        return true;
+    pt = Types::unqual(pt);
+    if (a.which == TArg::None) return pt->kind != TypeKind::Ptr || pt->mem_of || pt->base->kind == TypeKind::Func;
+    if (pt->is_integer() || pt->is_enum) return false;
+    if ((pt->kind != TypeKind::Ptr && pt->kind != TypeKind::Ref) || pt->mem_of) return true;
+    return (pt->base->kind == TypeKind::Func) == (a.which == TArg::Fn);
+}
+
+bool Parser::arg_kinds_fit(TemplateDef* td, const Vec<TArg>& given) {
     if (given.empty()) return true;
     if (td->params.empty() || (given.size() > td->params.size() && !td->params.back().is_pack)) return false;
     for (usize i = 0; i < given.size(); ++i) {
         const TParamDef& p = td->params[min(i, td->params.size() - 1)];
-        if (Tok t = toks_[p.type_pos].kind; !p.is_type && !p.is_template && (t == Tok::KwBool || t == Tok::KwBool2)
-            && !given[i].vph && given[i].which == TArg::None && (given[i].value & ~i64{1}))
-            return false;
         if (p.is_template != (given[i].tt() != nullptr) || (!p.is_template && p.is_type != (given[i].ty != nullptr))) return false;
+        if (i < td->params.size() && !value_arg_fits(td, given, i)) return false;
     }
     return true;
 }
@@ -8621,23 +8646,11 @@ bool Parser::given_args_fit(TemplateDef* td, const Vec<TArg>& given) {
         const TParamDef& p = td->params[i];
         if (!(a.ty && a.ty->ntv) && (p.is_type ? !a.ty : p.is_template ? !a.tt() : a.ty || a.tt())) return false;
         if (!a.ty && !a.obj() && !a.fn() && !a.tt() && !a.vph && !p.is_type && !p.is_template) {
-#else
-    for (usize i = 0; i < out.size() && i < td->params.size(); ++i)
-        if (const TArg& a = out[i]; !a.ty && !a.obj() && !a.fn() && !a.tt() && !a.vph && !td->params[i].is_type
-            && !td->params[i].is_template && !td->params[i].is_pack) {
-#endif
             if (nttp_class_type(td, i)) return false;
-#if FTLC_CUDA
             Type* dt = nttp_int_type(td, &p);
             bool same = dt && a.vty && same_type(Types::unqual(a.vty), dt);
             if (dt && !same && (a.vty ? dt->is_enum || scoped_enum(a.vty) : scoped_enum(dt))) return false;
-#else
-            Type* dt = nttp_int_type(td, &td->params[i]);
-            if (dt && (scoped_enum(dt) || (a.vty && scoped_enum(a.vty))) && (!a.vty || !same_type(Types::unqual(a.vty), dt)))
-                return false;
-#endif
         }
-#if FTLC_CUDA
     }
     return true;
 }
@@ -8645,7 +8658,17 @@ bool Parser::given_args_fit(TemplateDef* td, const Vec<TArg>& given) {
 bool Parser::deduce(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out) {
     if (fn_hidden(td)) return false;
     if (!given_args_fit(td, out)) return false;
+    for (usize i = 0; !td->runtime && i < out.size() && i < td->params.size(); ++i)
+        if (!value_arg_fits(td, out, i)) return false;
     if (any_of(args, [&](const Expr* a) { return void_arg(a); })) return false;
+#else
+    for (usize i = 0; i < out.size() && i < td->params.size(); ++i) {
+        const TArg& a = out[i];
+        if (!td->runtime && !value_arg_fits(td, out, i)) return false;
+        if (!a.ty && !a.obj() && !a.fn() && !a.tt() && !a.vph && !td->params[i].is_type && !td->params[i].is_template
+            && !td->params[i].is_pack && nttp_class_type(td, i))
+            return false;
+    }
 #endif
     if (!why_) {
         if (Type* pat = td->pattern; pat && pat->kind == TypeKind::Func && out.empty() && !td->params.empty()
