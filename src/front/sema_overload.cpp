@@ -1985,6 +1985,7 @@ classify:
                 || !member_templates_named(at->sd, S_operator_call).empty()
                     ? !wrapper_accepts(q->base, a->is_lvalue() && !a->xvalue
                                                     ? ref_cv(Types::unqual(at), obj_const(a) ? Type::cv_const : 0) : at)
+                        && (at->sd->is_closure || !has_conversion_to(a, q->base))
                     : !at->sd->is_closure && at->sd->complete && !is_function_wrapper(at) && !public_base(q->base, at) && !converts(converts, at->sd)))
             return bad;
         if (at->is_class() || (at->kind == TypeKind::Ptr && at->base->kind == TypeKind::Func)) return seq(ConvSeq::User, ConvSeq::Exact);

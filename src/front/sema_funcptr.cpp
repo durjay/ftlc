@@ -1330,7 +1330,7 @@ Expr* Parser::check_wrapper_target(Type* wt, Expr* c, SrcLoc loc, bool convert) 
         return c;
     Type* a = c->is_lvalue() && !c->xvalue ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty;
     if (wrapper_accepts(wt, a)) return c;
-    if (Expr* x = convert ? wrapper_copy_source(wt, c, loc, true) : c; x != c) return x;
+    if (Expr* x = convert ? wrapper_copy_source(wt, c, loc, WrapFrom::Assign) : c; x != c) return x;
     fatal(loc, "cannot convert '{}' to '{}'", Types::display(c->ty), Types::display(wt));
 }
 
@@ -1473,19 +1473,48 @@ Expr* Parser::heap_copy(Type* cls, Expr* src, SrcLoc loc) {
     );
 }
 
-Expr* Parser::wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc, bool assigned) {
+bool Parser::public_conversion(Type* cls, const Func* conv) {
+    return !conv->access && (!conv->cls || conv->cls->sd == cls->sd || public_base(conv->cls, cls));
+}
+
+Expr* Parser::wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc, WrapFrom from) {
     bool amb = false;
-    Func* conv = c->ty->is_struct() && !is_function_wrapper(c->ty) && cxx() && !in_runtime()
+    Func* conv = c->ty->is_struct() && !is_function_wrapper(c->ty) && cxx() && !c->ty->sd->is_closure
         ? best_conversion(c, cls, false, &amb) : nullptr;
-    if (!conv || amb || (assigned && conv->inst_of)) return c;
-    check_func_access(c->ty, conv, loc);
+    if (!conv || amb || (in_runtime() && !public_conversion(c->ty, conv))) return c;
+    // A conversion to any type also fits the assignment of nullptr.
+    if (bool any; from == WrapFrom::Assign && conv->inst_of && (best_conversion(c, nullptr_type, false, &any) || any)) return c;
     bool lv = lvalue_like(c) && !c->xvalue;
-    if (!wrapper_accepts(cls, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty))
-        return conversion_call(conv, c, loc);
-    if (conv->const_method != obj_const(c) || conv->ref_qual == (lv ? 2 : 1)) return c;
-    if (conv->inst_of)
-        fatal(loc, "conversion from '{}' to '{}' is ambiguous", Types::display(c->ty), Types::display(cls));
+    if (wrapper_accepts(cls, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty)) {
+        if (conv->const_method != obj_const(c) || conv->ref_qual == (lv ? 2 : 1)) return c;
+        if (conv->inst_of && from == WrapFrom::Arg) return c;
+        if (conv->inst_of)
+            fatal(loc, "conversion from '{}' to '{}' is ambiguous", Types::display(c->ty), Types::display(cls));
+    }
+    check_func_access(c->ty, conv, loc);
     return conversion_call(conv, c, loc);
+}
+
+// The address of the std::function that a conversion of `c` refers to, for a parameter of the reference type `to`.
+Expr* Parser::wrapper_ref_source(Expr* c, Type* to) {
+    bool amb = false;
+    Func* conv = !to->copy_in && c->ty->is_struct() && !is_function_wrapper(c->ty) && cxx() && !c->ty->sd->is_closure
+        ? best_conversion(c, to->base, false, &amb) : nullptr;
+    if (!conv || amb || (in_runtime() && !public_conversion(c->ty, conv))) return nullptr;
+    bool lv = lvalue_like(c) && !c->xvalue;
+    bool callable = wrapper_accepts(to->base, lv ? ref_cv(Types::unqual(c->ty), obj_const(c) ? Type::cv_const : 0) : c->ty);
+    if (callable && (conv->access || conv->inst_of)) return nullptr;
+    Type* res = conv->ty->base;
+    bool lref = res->kind == TypeKind::Ref && !res->rref;
+    bool to_const = (to->pcv | to->base->cv) & Type::cv_const;
+    if (to->rref ? callable || !lref : !lref && (callable || to_const)) return nullptr;
+    if (to->rref || (!to_const && !lref) || (!to_const && ((res->pcv | res->base->cv) & Type::cv_const))) {
+        if (sfinae_fails(true)) return c;
+        fatal(c->loc, "cannot bind a reference of type '{}' to a value of type '{}'", Types::display(to),
+              Types::display(c->ty));
+    }
+    check_func_access(c->ty, conv, c->loc);
+    return upcast(addr_of(conversion_call(conv, c, c->loc)), to->base, true);
 }
 
 Expr* Parser::init_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {

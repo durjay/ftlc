@@ -2685,8 +2685,17 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
     if (l->ty->is_owning()) return assign_owning(l, r, user);
     if (l->ty->is_struct()) {
         if (is_function_wrapper(l->ty)) {
-            r = check_wrapper_target(l->ty, r, l->loc, true);
-            return assign_function(l, r, l->loc);
+            Expr* c = check_wrapper_target(l->ty, r, l->loc, true);
+            if (c == r || l->kind == ExprKind::Var) return assign_function(l, c, l->loc);
+            // The conversion comes before the left operand, which it may invalidate.
+            Var* t = new_temp(Types::unqual(l->ty), l->loc);
+            Expr* init = init_function(var_ref(t, l->loc), c, l->loc);
+            temp_dtor(t);
+            Expr* moved = var_ref(t, l->loc);
+            moved->xvalue = true;
+            Expr* e = comma(init, assign(l, moved));
+            e->lv_comma = lvalue_like(e->b);
+            return e;
         }
         if (cxx()) {
             Vec<Func*> cands;
