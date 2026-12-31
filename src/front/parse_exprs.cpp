@@ -141,7 +141,9 @@ void Parser::check_read_only(const Expr* l, const char* what) {
         while (x->kind == ExprKind::Cast || x->kind == ExprKind::AddrOf) x = x->a;
         if (x->kind == ExprKind::Var && !x->var->global && x->var->ty->kind == TypeKind::Array) v = x->var;
     }
-    bool typed = !v && b->kind == ExprKind::Deref && (b->ty->cv & Type::cv_const) && !in_runtime();
+    // Classes of the library write to their own storage. Its functions write to what the caller passes.
+    bool own = in_runtime() && (cur_class_ || b->kind == ExprKind::Var);
+    bool typed = !v && b->kind == ExprKind::Deref && (b->ty->cv & Type::cv_const) && !own;
     if (typed && b == l) {
         const Expr* x = b->a->kind == ExprKind::Add ? b->a->a : b->a;
         while (x->kind == ExprKind::Cast || x->kind == ExprKind::AddrOf) x = x->a;
@@ -160,7 +162,7 @@ void Parser::check_read_only(const Expr* l, const char* what) {
         if (q->kind == ExprKind::Member && q->ival == 0 && q->a->ty->is_owning() && obj_const(q->a))
             fatal(l->loc, "{} of read-only location", what);
     }
-    if (v ? tmp(v) || in_runtime() : !typed) return;
+    if (v ? tmp(v) || own : !typed) return;
     String mname;
     for (const Expr* m = l; m != b; m = m->a) {
         bool found = false;

@@ -1801,11 +1801,12 @@ Expr* Parser::algorithm_call(StringView name, Vec<Expr*>& args, SrcLoc loc) {
     Expr* first = rvalue(arg_at(args, 0));
     Expr* last = rvalue(arg_at(args, 1));
     Type* fe = first->ty->base;
+    bool fixed = first->ty->is_ptr() && obj_const(deref(first, loc)) && (!fe->is_class() || fe->is_string() || trivial_copy_type(fe));
 #if FTLC_CUDA
     auto swaps_elements = [&] { return Cuda::device() || own_swap(fe) || (fe->is_class() && !trivial_copy_type(fe)); };
-    if (!first->ty->is_ptr() || (name == "reverse" && swaps_elements())) {
+    if (!first->ty->is_ptr() || fixed || (name == "reverse" && swaps_elements())) {
 #else
-    if (!first->ty->is_ptr() || (name == "reverse" && (own_swap(fe) || (fe->is_class() && !trivial_copy_type(fe))))) {
+    if (!first->ty->is_ptr() || fixed || (name == "reverse" && (own_swap(fe) || (fe->is_class() && !trivial_copy_type(fe))))) {
 #endif
         Vec<Expr*> a{first, last};
         if (args.size() > 2) a.push_back(args[2]);

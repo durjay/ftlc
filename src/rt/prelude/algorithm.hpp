@@ -125,12 +125,14 @@ template <class It, class N, class O> O copy_n(It first, N n, O out) {
     return out;
   }
 }
+template <class O> constexpr bool __ftl_fresh_v = !is_const_v<remove_reference_t<decltype(*declval<O&>())>>;
 template <class O> void __ftl_undo(O s, O e) {
   using T = remove_cvref_t<decltype(*s)>;
   if constexpr (!is_trivially_destructible_v<T>)
     for (; s != e; ++s) (&*s)->~T();
 }
 template <class I, class O> O uninitialized_copy(I first, I last, O out) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   if constexpr (__ftl_flat_v<I, O>) return __ftl_flat_copy(first, last, out);
   O s = out;
   try {
@@ -142,6 +144,7 @@ template <class I, class O> O uninitialized_copy(I first, I last, O out) {
   return out;
 }
 template <class I, class N, class O> O uninitialized_copy_n(I first, N n, O out) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   if constexpr (__ftl_flat_v<I, O> && is_integral_v<N>) return n > 0 ? __ftl_flat_copy(first, first + n, out) : out;
   O s = out;
   try {
@@ -153,6 +156,7 @@ template <class I, class N, class O> O uninitialized_copy_n(I first, N n, O out)
   return out;
 }
 template <class I, class O> O uninitialized_move(I first, I last, O out) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   if constexpr (__ftl_flat_v<I, O>) return __ftl_flat_copy(first, last, out);
   O s = out;
   try {
@@ -164,6 +168,7 @@ template <class I, class O> O uninitialized_move(I first, I last, O out) {
   return out;
 }
 template <class O, class T> void uninitialized_fill(O first, O last, const T& v) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   if constexpr (__ftl_flat_v<O> && is_convertible_v<const T&, __ftl_elem_t<O>> && __ftl_fill_once<T, __ftl_elem_t<O>>
                 && is_copy_assignable_v<__ftl_elem_t<O>>) {
     if (last - first > 0) __ftl_flat_fill(__ftl_raw_it(first), last - first, (__ftl_elem_t<O>)v);
@@ -178,6 +183,7 @@ template <class O, class T> void uninitialized_fill(O first, O last, const T& v)
   }
 }
 template <class O, class N, class T> O uninitialized_fill_n(O first, N n, const T& v) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   if constexpr (__ftl_flat_v<O> && is_convertible_v<const T&, __ftl_elem_t<O>>
                 && __ftl_fill_once<T, __ftl_elem_t<O>> && is_integral_v<N> && is_copy_assignable_v<__ftl_elem_t<O>>) {
     if (n <= 0) return first;

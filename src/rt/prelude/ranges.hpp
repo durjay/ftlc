@@ -5603,6 +5603,7 @@ template <class T> requires is_nothrow_destructible_v<T> constexpr void __ranges
 template <class T, class... A> requires(!is_function_v<T> && requires(void* p, A&&... a) { ::new (p) T(static_cast<A&&>(a)...); })
 constexpr T* __ranges_construct_at(T* p, A&&... a) { return std::construct_at(p, static_cast<A&&>(a)...); }
 #define __FTL_UNINIT(cond, step, make)                                                                                 \
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");                                          \
   O s = o;                                                                                                             \
   try {                                                                                                                \
     for (; cond; step) ::new ((void*)std::addressof(*o)) __ftl_uval<O> make;                                          \

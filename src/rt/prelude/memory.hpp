@@ -655,7 +655,7 @@ template <class T, class E = typename __ftl_make_sh<T>::elem> shared_ptr<T> __ft
   unsigned long m = sizeof(E) / sizeof(U), cnt = n * m, i = 0;
   if constexpr (is_trivial_v<U>) {
     E* p = ::new E[n]();
-    if (v) for (; i < cnt; i++) ((U*)p)[i] = ((const U*)v)[i % m];
+    if (v) for (; i < cnt; i++) ((remove_cv_t<U>*)p)[i] = ((const U*)v)[i % m];
     return shared_ptr<T>(p);
   } else {
     U* p = allocator<U>().allocate(cnt);
@@ -860,6 +860,7 @@ template <class T, class U> shared_ptr<T> reinterpret_pointer_cast(shared_ptr<U>
 }
 
 template <class O> void uninitialized_default_construct(O first, O last) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   O s = first;
   try {
     for (; first != last; ++first) ::new ((void*)&*first) remove_cvref_t<decltype(*first)>;
@@ -869,6 +870,7 @@ template <class O> void uninitialized_default_construct(O first, O last) {
   }
 }
 template <class O, class N> O uninitialized_default_construct_n(O first, N n) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   O s = first;
   try {
     for (; n > 0; ++first, (void)--n) ::new ((void*)&*first) remove_cvref_t<decltype(*first)>;
@@ -879,6 +881,7 @@ template <class O, class N> O uninitialized_default_construct_n(O first, N n) {
   return first;
 }
 template <class O> void uninitialized_value_construct(O first, O last) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   O s = first;
   try {
     for (; first != last; ++first) ::new ((void*)&*first) remove_cvref_t<decltype(*first)>();
@@ -888,6 +891,7 @@ template <class O> void uninitialized_value_construct(O first, O last) {
   }
 }
 template <class O, class N> O uninitialized_value_construct_n(O first, N n) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   O s = first;
   try {
     for (; n > 0; ++first, (void)--n) ::new ((void*)&*first) remove_cvref_t<decltype(*first)>();
@@ -898,6 +902,7 @@ template <class O, class N> O uninitialized_value_construct_n(O first, N n) {
   return first;
 }
 template <class I, class N, class O> pair<I, O> uninitialized_move_n(I first, N n, O out) {
+  static_assert(__ftl_fresh_v<O>, "constructing requires writable elements");
   O s = out;
   try {
     for (; n > 0; ++first, (void)++out, (void)--n) ::new ((void*)&*out) remove_cvref_t<decltype(*out)>(static_cast<remove_cvref_t<decltype(*first)>&&>(*first));
