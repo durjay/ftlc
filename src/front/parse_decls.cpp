@@ -1781,6 +1781,7 @@ Type* Parser::struct_spec() {
         slot = arena().make<Type>();
         slot->kind = TypeKind::Struct;
         slot->sd = sd;
+        if (numbers_) [[unlikely]] numbers_->declared[sd] = loc;
         sd->is_union = is_union;
         sd->shadows_lib = own_class
             || (cxx() && !anon && !in_runtime() && !cur_ns_ && !sd->outer && depth() == 0 && interner().name(name) == "string");
@@ -2090,7 +2091,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         retype(t, underlying, true);
         enum_key_used_.insert(key);
         EnumDef& d = enums_[t];
-        d.key = std::move(key), d.ns = owner ? owner->ns : cur_ns_, d.lib = in_runtime(), ++enum_count_;
+        d.key = std::move(key), d.ns = owner ? owner->ns : cur_ns_, d.loc = name_at, d.lib = in_runtime(), ++enum_count_;
         for (Type* c : {cur_class_, body_class_})
             if (owner && !d.cls && c && c->is_struct() && c->sd == owner) d.cls = c;
         if (numbers_ && fn_ && !owner) numbers_->local_enums.insert(t);

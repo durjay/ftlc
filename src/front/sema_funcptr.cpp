@@ -192,7 +192,7 @@ i64 Parser::func_id(Func* f, Type* sig) {
         id = first_func_id + i64(func_by_id_.size());
 #endif
         if (numbers_) [[unlikely]] {
-            i64 kept = number_of("function " + numbered_name(f), numbers_->next_func);
+            i64 kept = number_of(numbered_function(f), numbers_->next_func);
             func_ids_[f] = kept;
             numbers_->funcs[kept] = f;
             numbers_->func_ids.push_back(kept);

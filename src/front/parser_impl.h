@@ -958,7 +958,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         UnorderedMap<String, i64> kept;
         Vec<Pair<String, i64>> order;
         UnorderedMap<String, u32> seen;
-        UnorderedSet<String> old, shared, makers;
+        UnorderedSet<String> old, old_functions, shared, makers;
         UnorderedSet<i64> old_classes;
         Vec<Type*> callables;
         Vec<u64> text;
@@ -968,7 +968,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         Vec<String> twins;
         UnorderedSet<const Type*> local_enums;
         Func *check = nullptr, *fn_check = nullptr;
-        usize fns_checked = 0;
+        usize fns_checked = SIZE_MAX;
+        UnorderedMap<const StructDef*, SrcLoc> declared;
         usize units = 0;
         Type* field_of = nullptr;
         bool naming = false;
@@ -983,6 +984,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     i64 number_of(String key, i64& next, int step = 1);
     String numbered_name(Type* cls);
     String numbered_name(Func* f);
+    String numbered_function(Func* f);
     String numbered_lambda(usize at);
     String numbered_use(u32 sym);
     String numbered_text(const StructDef* sd);
@@ -996,6 +998,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     String numbered_layout(Type* cls);
     static String number_key(const String& s);
     String numbered_file(u32 ns, SrcLoc at);
+    String numbered_path(SrcLoc at);
     bool keep_numbered(usize& from);
     i64& callable_id(Type* cls);
     Type* class_of_id(i64 id) const {
@@ -2050,7 +2053,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Stmt* known_number_body(Func* f, const Vec<i64>& ids, Expr* unknown);
     // Whether an earlier build listed the class, so that objects of it may exist.
     bool kept_class(const StructDef* sd) const { return numbers_->old_classes.contains(sd->class_id); }
-    static constexpr StringView maker_mark = " made in ";
+    static constexpr StringView maker_mark = " made in ", return_mark = " returns ";
     String numbered_maker(const StructDef* sd);
     Type* aligned_type(Type* base, u32 align);
     void flex_storage(Var* g, Type* ty, Expr* init);
@@ -6505,6 +6508,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         Pair<usize, usize> at{SIZE_MAX, 0};
         Type* cls = nullptr;
         u32 ns = 0;
+        SrcLoc loc{};
         bool defined = false, scoped = false, user_scoped = false, fixed = false, anon = false, lib = false;
         bool c = false, c_fwd = false;
         bool c_fwd_packed = false;

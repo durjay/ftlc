@@ -65,6 +65,7 @@ library calls, such as the comparison of `std::sort`, is not checked.
   does not destroy the object.
 - Unnamed classes and enums, templates with a local enum or the address of a variable or member as argument, `static`
   functions of a header that several source files include, and two entities with one name get new numbers in every build.
+- For a `static` function or what is in an unnamed namespace, the source file must have the same name on the command line.
 
 Give the option when linking, and do not run two builds with the same FILE at once. The build cache is not used.
 

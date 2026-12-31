@@ -5559,6 +5559,7 @@ void Parser::read_numbers() {
         if (key.ends_with(" ?")) continue;
         numbers_->old.insert(key);
         if (cls) numbers_->old_classes.insert(id);
+        if (usize at = key.rfind(return_mark); at != String::npos) numbers_->old_functions.insert(key.substr(0, at));
         if (usize at = key.rfind(maker_mark); at != String::npos) numbers_->makers.insert(key.substr(at + maker_mark.size()));
     }
 }
@@ -5585,13 +5586,19 @@ void Parser::write_numbers() {
     if (write_file_atomically(path, out)) fatal("cannot write '{}'", lex_options.number_file);
 }
 
+// A '@' in the path does not mark a lost name.
+String Parser::numbered_path(SrcLoc at) {
+    String file, r = " in ";
+    presumed_line_file(at, &file);
+    for (char c : file) c == '@' ? r += "{at}" : r += c;
+    return r;
+}
+
 // The source file, for what only that file can name.
 String Parser::numbered_file(u32 ns, SrcLoc at) {
     for (; ns; ns = nss_[ns].parent)
         if (StringView n = nss_[ns].sym ? interner().name(nss_[ns].sym) : StringView(); n.empty() || n[0] == '(') {
-            String file;
-            presumed_line_file(at, &file);
-            return numbered_unit(at) + " in " + file;
+            return numbered_unit(at) + numbered_path(at);
         }
     return {};
 }
@@ -5646,6 +5653,7 @@ String Parser::numbered_template(const TemplateDef* td) {
         s = (td->owner->is_struct() && td->owner->sd ? numbered_name(td->owner) : mangle_plain(td->owner)) + "::" + s;
     }
     for (u32 ns = td->ns; ns; ns = nss_[ns].parent) s = String(nss_[ns].sym ? interner().name(nss_[ns].sym) : "") + "::" + s;
+    s += numbered_file(td->ns, toks_[td->pos].loc());
     return std::to_string(s.size()) + s;
 }
 
@@ -5655,8 +5663,16 @@ String Parser::numbered_name(Type* cls) {
     Override naming(numbers_->naming, true);
     // Types::display can show the name of an alias, which depends on what came first.
     String s = String(sd->fn_wrapper ? "function" : interner().name(sd->tmpl ? sd->tmpl->name : sd->name)) + (sd->local_fn ? " of " + numbered_name(sd->local_fn) + numbered_text(sd) : " " + mangle_plain(cls));
-    if (!sd->methods.empty()) s += numbered_file(sd->ns, sd->methods[0]->loc);
     return s;
+}
+
+// A saved pointer to a function of another type must not reach this one.
+String Parser::numbered_function(Func* f) {
+    String s = "function " + numbered_name(f);
+    deduce_ret_now(f);
+    Override naming(numbers_->naming, true);
+    String ret = mangle_plain(f->ty->base);
+    return s + String(return_mark) + (ret.contains('@') || ret.contains("__anon_struct") ? String() : ret);
 }
 
 String Parser::numbered_name(Func* f) {
@@ -5671,9 +5687,7 @@ String Parser::numbered_name(Func* f) {
     s += String(f->ty->variadic ? "z)" : ")") + String(f->const_method ? " const" : "") + (f->vol_method ? " volatile" : "")
         + (f->ref_qual == 1 ? " &" : f->ref_qual ? " &&" : "");
     if (!(f->attrs & FnAttr::Internal) || f->cls) return s + numbered_file(f->ns, f->loc);
-    String file;
-    presumed_line_file(f->loc, &file);
-    return s + numbered_unit(f->loc) + " in " + file;
+    return s + numbered_unit(f->loc) + numbered_path(f->loc);
 }
 
 // An object of an earlier build has the layout it was made with.
@@ -5784,8 +5798,7 @@ String Parser::numbered_lambda(usize at) {
     String own = in && in->sd ? numbered_name(in) : fn ? numbered_name(fn) : String();
     if (!in && !fn) {
         for (u32 ns = cur_ns_; ns; ns = nss_[ns].parent) own += String(nss_[ns].sym ? interner().name(nss_[ns].sym) : "") + "::";
-        presumed_line_file(toks_[at].loc(), &own);
-        own += numbered_unit(toks_[at].loc());
+        own += numbered_path(toks_[at].loc()) + numbered_unit(toks_[at].loc());
     }
     own += numbered_scope();
     usize capture_end = closer(at), end = capture_end;
@@ -5928,7 +5941,8 @@ bool Parser::keep_numbered(usize& from) {
         if (f->method == S_operator_call && f->cls && !callable_ids_.contains(f->cls->sd)
             && numbers_->old.contains(number_key("callable " + numbered_layout(f->cls) + numbered_name(f->cls) + numbered_maker(f->cls->sd))))
             callable_id(f->cls), numbers_->callables.push_back(f->cls), any = true;
-        if (func_ids_.contains(f) || !numbers_->old.contains(number_key("function " + numbered_name(f)))) continue;
+        if (func_ids_.contains(f) || !numbers_->old_functions.contains(number_key("function " + numbered_name(f)))
+            || !numbers_->old.contains(number_key(numbered_function(f)))) continue;
         func_id(f, f->cls && !f->is_static ? member_fn_type(f, f->cls)->base : visible_func_type(f));
         use(f);
         any = true;
@@ -9712,6 +9726,7 @@ String Parser::mangle_plain(Type* t) {
     if (t->chr) return t->chr == 1 ? "Du" : t->chr == 2 ? "Ds" : t->chr == 3 ? "Di" : "w";
     if (numbers_ && numbers_->naming) [[unlikely]] {
         if (t->is_struct() && t->sd && t->sd->local_fn && !t->sd->is_closure) return "Z" + numbered_name(t) + "E";
+        if (int k = ordering_kind(t); k >= 0) return k == 0 ? "St15strong_ordering" : k == 1 ? "St13weak_ordering" : "St16partial_ordering";
         if (const EnumDef* d = t->is_enum ? enum_def(t) : nullptr; t->is_enum && (!d || d->anon || d->key.empty() || numbers_->local_enums.contains(t)))
             return "@";
         if (t->alt && t->kind == TypeKind::Float) return "DF32_";
@@ -9749,11 +9764,15 @@ String Parser::mangle_plain(Type* t) {
                 String r = in_std ? "St" : "";
 #if FTLC_CUDA
                 for (usize i = in_std; i < parts.size(); ++i) {
-                    const bool anonymous = parts[i].starts_with("(") && Cuda::on();
+                    const bool anonymous = parts[i].starts_with("(") && (Cuda::on() || (numbers_ && numbers_->naming));
                     r += anonymous ? String(anonymous_namespace) : length_and_name(parts[i]);
+                    if (anonymous && numbers_ && numbers_->naming) r += numbered_file(d->ns, d->loc);
                 }
 #else
-                for (usize i = in_std; i < parts.size(); ++i) r += std::to_string(parts[i].size()) + String(parts[i]);
+                for (usize i = in_std; i < parts.size(); ++i) {
+                    if (numbers_ && numbers_->naming && parts[i].starts_with("(")) r += "12_GLOBAL__N_1" + numbered_file(d->ns, d->loc);
+                    else r += std::to_string(parts[i].size()) + String(parts[i]);
+                }
 #endif
                 return parts.size() > (in_std ? 2u : 1u) ? "N" + r + "E" : r;
             }
@@ -9860,9 +9879,14 @@ String Parser::mangle_plain(Type* t) {
             String r;
             int depth = 0;
             bool in_std = false;
+            String unnamed = "_GLOBAL__N_1";
+            if (numbers_ && numbers_->naming) {
+                auto at = numbers_->declared.find(t->sd);
+                unnamed += numbered_file(t->sd->ns, at != numbers_->declared.end() ? at->second : toks_[t->sd->tmpl ? t->sd->tmpl->pos : t->sd->def_pos].loc());
+            }
             for (u32 ns = t->sd->ns; ns; ns = nss_[ns].parent) {
-                StringView sn = nss_[ns].sym ? interner().name(nss_[ns].sym) : StringView("_GLOBAL__N_1");
-                if (sn.starts_with("(tu")) sn = "_GLOBAL__N_1";
+                StringView sn = nss_[ns].sym ? interner().name(nss_[ns].sym) : StringView(unnamed);
+                if (sn.starts_with("(tu")) sn = unnamed;
                 in_std = !nss_[ns].parent && sn == "std";
 #if FTLC_CUDA
                 r = (in_std ? String("St") : Cuda::on() ? namespace_code(ns) : length_and_name(sn)) + r;
