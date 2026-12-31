@@ -5418,6 +5418,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     static bool has_effects(Expr* e);
     static bool is_simple_lvalue(Expr* e);
     static bool index_moves(const Expr* base, const Expr* idx);
+    static bool writes_variables_only(Expr* e);
     static bool is_pure(Expr* e);
     Expr* bind_once(Expr* e, Expr*& pre, SrcLoc loc);
     Expr* pin_address(Expr*& e, SrcLoc loc);

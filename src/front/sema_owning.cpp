@@ -89,6 +89,15 @@ Expr* Parser::owning_index(Expr* base, Expr* idx, SrcLoc loc) {
     return comma(pre, deref(binary(ExprKind::Add, str_data(b), idx, loc), loc));
 }
 
+// `i++` and `n += 2` cannot change the size of a container.
+bool Parser::writes_variables_only(Expr* e) {
+    if (!has_effects(e)) return true;
+    if (e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc || e->kind == ExprKind::Assign)
+        return e->a->kind == ExprKind::Var && e->a->ty->is_scalar() && (!e->b || writes_variables_only(e->b));
+    if (e->kind >= ExprKind::Add && e->kind <= ExprKind::LogOr) return writes_variables_only(e->a) && writes_variables_only(e->b);
+    return e->kind == ExprKind::Cast && writes_variables_only(e->a);
+}
+
 Expr* Parser::owning_observer(Expr* obj, StringView name, Vec<Expr*>& args, SrcLoc loc) {
     bool str = obj->ty->is_string();
     if (name == "size" || (str && name == "length"))
@@ -98,13 +107,22 @@ Expr* Parser::owning_observer(Expr* obj, StringView name, Vec<Expr*>& args, SrcL
     if (name == "back" || name == "at") {
         Expr* pre = nullptr;
         if (!str) obj = once_lvalue(obj, &pre);
+        Expr* at = name == "at" ? cast(arg_at(args, 0), long_type) : nullptr;
+        bool effects = at && fn_ && !in_runtime() && !writes_variables_only(at);
+        if (effects && obj->is_lvalue() && index_moves(obj, at)) pre = comma(pre, pin_address(obj, loc));
         Expr* n = owning_size(obj);
         Expr* i;
         if (name == "at") {
             ++not_noexcept_;
             int kind = str ? 1 : obj->ty->base->kind == TypeKind::Bool ? 2 : 0;
-            i = lib_call("__ftl_check_index", {cast(arg_at(args, 0), long_type), cast(n, long_type),
-                         int_lit(kind, int_type)}, loc);
+            Expr* first = nullptr;
+            if (effects) {  // it can change the size
+                Var* t = new_temp(long_type, loc);
+                first = comma(exchange(pre, nullptr), assign(var_ref(t, loc), at));
+                at = var_ref(t, loc);
+            }
+            i = comma(first, lib_call("__ftl_check_index", {at, cast(n, long_type),
+                         int_lit(kind, int_type)}, loc));
         } else i = binary(ExprKind::Sub, n, int_lit(1, int_type), loc);
         return comma(pre, index(obj, i, loc));
     }
