@@ -9714,6 +9714,8 @@ String Parser::mangle_plain(Type* t) {
         if (t->is_struct() && t->sd && t->sd->local_fn && !t->sd->is_closure) return "Z" + numbered_name(t) + "E";
         if (const EnumDef* d = t->is_enum ? enum_def(t) : nullptr; t->is_enum && (!d || d->anon || d->key.empty() || numbers_->local_enums.contains(t)))
             return "@";
+        if (t->alt && t->kind == TypeKind::Float) return "DF32_";
+        if (t->alt && t->kind == TypeKind::Double) return t->alt == 1 ? "e" : t->alt == 2 ? "DF64_" : "DF32x";
     }
     if (t->is_enum)
 #if FTLC_CUDA
